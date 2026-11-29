@@ -1,6 +1,6 @@
 ---
 name: game-foundation-director
-description: Interrogate, synthesize, and audit the foundational decisions of a game before major planning or implementation begins.
+description: Interrogate, synthesize, and audit the foundational decisions of a game, or take in an already written design document and turn it into an approved game contract, before major planning or implementation begins.
 ---
 
 # Game Foundation Director
@@ -10,6 +10,7 @@ description: Interrogate, synthesize, and audit the foundational decisions of a 
 ## 사용 시점
 
 - 신규 게임의 핵심 기획을 시작할 때
+- 이미 작성된 기획서를 넘겨받아 제작을 시작할 때
 - 기존 기획이 장황하지만 실제 플레이가 정의되지 않았을 때
 - 팀·Agent마다 게임을 다르게 이해할 때
 - 방향 전환, 대규모 업데이트, 핵심 시스템 교체 전
@@ -17,6 +18,7 @@ description: Interrogate, synthesize, and audit the foundational decisions of a 
 ## 입력
 
 - 선택된 아이디어 브리프 또는 기존 GDD
+- `.game-planner/config.json`의 `state.source_plan`이 가리키는 기획서 원문
 - 제작 조건과 금지 구조
 - 이미 확정된 사용자 결정
 - 기존 코드·프로토타입·플레이테스트 증거
@@ -39,6 +41,38 @@ GamePlanner는 이 원칙 위에 게임 전용 질문 트리와 종료 게이트
 - `GRILL`: 사용자와 한 질문씩 핵심 결정을 확정
 - `SYNTHESIZE`: 이미 나온 답변을 계약 문서로 정리
 - `AUDIT`: 기존 기획의 누락, 충돌, 과잉 범위 검사
+- `INTAKE`: 이미 작성된 기획서를 Game Contract로 인수
+
+작성된 기획서가 있고 Game Contract가 아직 승인되지 않았다면 `INTAKE`로 시작한다.
+
+### 1a. 기획서 인수 (`INTAKE`)
+
+기획서를 처음부터 다시 묻지 않고, 이미 결정된 것은 그대로 옮기고 비어 있는 것만 채운다. 결과는 `docs/foundation/PLAN_INTAKE.md`에 기록한다.
+
+1. **원문 고정**
+   - 기획서 경로와 버전(작성일 또는 파일 해시)을 `PLAN_INTAKE.md`와 `config.json`의 `state.source_plan`에 기록한다.
+   - 원문 기획서는 수정하지 않는다. 이후 바뀌는 결정은 `DECISION_LOG.md`에 남긴다.
+2. **항목 대조**
+   - 아래 `3. 결정 트리`의 13개 항목마다 기획서의 근거 위치(절·쪽·문장)를 찾아 상태를 판정한다.
+   - `stated`: 기획서에 명시됨
+   - `inferred`: 명시되지 않았으나 내용에서 추론 가능
+   - `missing`: 근거 없음
+   - `conflict`: 기획서 안에서, 또는 기획서와 이후 사용자 지시 사이에 서로 다른 답이 있음
+   - 기획서 뒤에 기록된 정정 결정이 있으면 함께 대조한다. 기록된 정정으로 해소된 차이는 `stated`로 두고 근거에 정정 기록을 적는다. 정정이 기록되지 않은 차이는 `conflict`다.
+3. **질문 대기열 작성**
+   - `missing`, `conflict`, `inferred` 항목만 질문한다. `inferred`는 추론한 답을 권장 답변으로 제시하고 확인받는다.
+   - 제작을 막는 항목부터 의존성 순서로, 한 번에 하나씩 묻는다.
+4. **이월 목록 작성**
+   - 상세 수치, 콘텐츠 목록, 화면 구성, 기술 선택처럼 계약 수준을 넘는 내용은 버리지 않고 `05-game-design-spec`의 입력으로 원문 위치와 함께 목록화한다.
+5. **범위 축소 제안**
+   - 어떤 기둥에도 연결되지 않는 기능과 콘텐츠 제작량을 폭발시키는 요소를 `OUT_OF_SCOPE.md` 후보로 제시한다. 확정은 사용자가 한다.
+6. **프로토타입 판정**
+   - 가장 위험한 가정이 이미 증거로 검증됐는지 확인한다.
+   - 검증되지 않았다면 `04-game-prototype-gate`가 필요하다고 기록한다.
+   - 사용자가 생략을 결정하면 `RISK_REGISTER.md`에 `prototype_skipped`와 사유, 감수하는 위험을 기록한다.
+7. **계약 합성과 승인**
+   - `6. 문서 합성`으로 계약 문서를 만들고 요약을 사용자에게 승인받는다.
+   - 승인되면 `GAME_CONTRACT.md`의 `Approved by`, `Approved at`을 채우고 `config.json`의 `state.contract_status`를 `approved`로 바꾼다.
 
 ### 2. 사실과 결정을 분리
 
@@ -80,10 +114,12 @@ GamePlanner는 이 원칙 위에 게임 전용 질문 트리와 종료 게이트
 
 ### 6. 문서 합성
 
-`templates/`의 파일을 사용해 계약 문서를 생성하고 서로 교차 참조한다.
+템플릿을 사용해 계약 문서를 생성하고 서로 교차 참조한다. 게임 저장소에서는 부트스트랩이 복사한 `.game-planner/templates/`를, GamePlanner 저장소에서는 `templates/`를 사용한다.
 
 ## 하드 게이트
 
+- 기획서에 없는 결정을 Agent가 채워 넣고 `stated`로 표기하지 않는다.
+- 기획서에 명시된 결정을 다시 묻지 않는다. `conflict`일 때만 묻는다.
 - 한 메시지에 여러 독립 결정을 몰아서 질문하지 않는다.
 - 사용자의 결정을 Agent가 대신 답하고 승인된 것으로 처리하지 않는다.
 - “재미있게”, “직관적으로”, “풍부하게” 같은 형용사를 측정 가능한 행동으로 바꾸지 못하면 미결정으로 남긴다.
@@ -100,7 +136,8 @@ docs/foundation/
 ├── RISK_REGISTER.md
 ├── PROTOTYPE_BRIEF.md
 ├── OUT_OF_SCOPE.md
-└── OPEN_QUESTIONS.md
+├── OPEN_QUESTIONS.md
+└── PLAN_INTAKE.md        INTAKE 모드에서만
 ```
 
 ## 완료 게이트
@@ -120,4 +157,16 @@ foundation_exit_gate:
   user_approved_summary: true
 ```
 
-승인이 없는 비대화형 작업에서는 `user_approved_summary`를 `pending`으로 표시하고 구현이 아니라 검토 가능한 초안까지만 만든다.
+`INTAKE` 모드는 추가로 다음을 만족해야 한다.
+
+```yaml
+intake_exit_gate:
+  source_plan_recorded: true
+  all_13_items_classified: true
+  conflict_items: 0
+  inferred_items_confirmed: true
+  carry_over_list_written: true
+  prototype_decision_recorded: true
+```
+
+승인이 없는 비대화형 작업에서는 `user_approved_summary`를 `pending`으로 표시하고 구현이 아니라 검토 가능한 초안까지만 만든다. 이때 `state.contract_status`는 `draft`로 둔다.

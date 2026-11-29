@@ -9,14 +9,15 @@ description: Turn an approved game foundation and prototype evidence into a trac
 
 ## 사용 시점
 
-- Foundation 계약과 핵심 프로토타입 판정이 준비됐을 때
+- Foundation 계약과 핵심 프로토타입 판정(또는 기록된 생략 결정)이 준비됐을 때
 - 기존 GDD가 설명문 위주이고 구현 경계와 검증법이 없을 때
 - 대규모 업데이트를 기능 묶음과 시스템 계약으로 나눌 때
 
 ## 입력
 
 - `GAME_CONTRACT.md`, `CONTEXT.md`, `RISK_REGISTER.md`
-- 프로토타입 결과
+- 프로토타입 결과, 또는 `RISK_REGISTER.md`에 기록된 `prototype_skipped` 결정
+- 기획서를 인수했다면 `PLAN_INTAKE.md`의 이월 목록과 원문 기획서
 - 엔진·플랫폼·기술 제약
 - 기존 코드·데이터 구조
 - UI·아트·밸런스 요구

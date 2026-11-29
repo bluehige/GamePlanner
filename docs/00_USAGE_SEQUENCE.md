@@ -15,6 +15,31 @@
 - 기존 IP나 계약 프로젝트처럼 핵심 방향이 이미 고정돼도 `02`의 `AUDIT` 모드로 모순과 누락을 검사한다.
 - 핵심 재미나 기술 실현 가능성이 불확실하면 `04`를 생략하지 않는다.
 
+## A2. 기획서가 이미 있을 때
+
+```text
+bootstrap_project.py --plan <기획서>
+→ 00 Router
+→ 02 Foundation INTAKE
+→ 03 Project Builder
+→ 04 Prototype Gate          조건부
+→ 05 Game Design Spec
+→ 06 첫 수직 조각 Work Order
+→ 이후 B. 기능 제작 반복
+```
+
+- `--plan`은 기획서를 `docs/foundation/source/`로 복사하고 `.game-planner/config.json`의 `state.source_plan`에 기록한다.
+- `02`의 `INTAKE`는 기획서를 다시 묻지 않는다. 13개 계약 항목을 `stated`, `inferred`, `missing`, `conflict`로 대조하고 비어 있는 것만 질문한다.
+- 계약 수준을 넘는 상세 내용은 `PLAN_INTAKE.md`의 이월 목록으로 `05`에 넘긴다.
+- `04`는 가장 위험한 가정이 검증되지 않았을 때 수행한다. 생략하려면 사용자 결정과 사유를 `RISK_REGISTER.md`에 남긴다.
+- `state.contract_status`가 `approved`가 되기 전에는 제품 코드를 시작하지 않는다.
+
+요청 예시:
+
+```text
+docs/foundation/source/기획서.md를 인수해서 Game Contract를 만들어 줘. 기획서에 이미 있는 내용은 다시 묻지 마.
+```
+
 ## B. 기능 제작 반복
 
 ```text

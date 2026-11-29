@@ -31,6 +31,8 @@ description: Convert an approved generic game foundation into a repository-speci
    - `.agents/skills/<slug>-foundation/SKILL.md`를 만든다.
 4. **설정 생성**
    - `.game-planner/config.json`에 게임 식별자, 엔진, 문서 경로, 검증 명령을 기록한다.
+   - 부트스트랩이 만든 `verification_commands`의 `build`, `test`, `run`을 실제로 실행해 본 명령으로 채운다. 확인하지 못한 명령은 `UNSET`으로 둔다.
+   - 저장소 `AGENTS.md`에 GamePlanner 블록(`game-planner:start` ~ `game-planner:end`)이 없으면 부트스트랩을 다시 실행해 추가한다.
 5. **우선순위 명시**
    - 저장소 지침 > 게임 계약 > 전용 Skill > 활성 전문 스킬 > 범용 외부 스킬 순서를 적는다.
 6. **검증**

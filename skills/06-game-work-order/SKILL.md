@@ -32,7 +32,10 @@ description: Normalize a natural-language game-development request into a bounde
 7. 필요한 검증을 E1~E4로 배치한다.
 8. 위험도를 `low`, `medium`, `high`, `prototype`으로 분류한다.
 9. 롤백 기준점과 중단 조건을 기록한다.
-10. `schemas/work-order.schema.json`과 `scripts/validate_work_order.py`로 검사한다.
+10. Work Order 검증기로 검사한다.
+    - 게임 저장소: `python .game-planner/tools/validate_work_order.py <work-order.json>` (부트스트랩이 복사한 사본, 스키마는 `.game-planner/schemas/work-order.schema.json`)
+    - GamePlanner 저장소: `python scripts/validate_work_order.py <work-order.json>`
+    - 검증기가 없으면 통과로 간주하지 않고 부트스트랩 누락을 보고한다.
 
 ## 위험도
 

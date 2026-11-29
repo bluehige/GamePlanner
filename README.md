@@ -62,6 +62,14 @@ python scripts/bootstrap_project.py ../MyGame \
   --genre "Strategy Simulation"
 ```
 
+이미 작성한 기획서로 제작을 시작하려면 `--plan`을 추가합니다. 기획서가 프로젝트에 복사되고, Agent는 `02`의 `INTAKE` 모드로 기획서에 없는 결정만 질문한 뒤 Game Contract를 만듭니다.
+
+```bash
+python scripts/bootstrap_project.py ../MyGame --slug my-game --engine "Godot 4.5" --plan ../기획서.md
+```
+
+부트스트랩은 검증 스크립트·스키마·템플릿을 `.game-planner/`에 복사하고 프로젝트 `AGENTS.md`에 GamePlanner 블록을 추가합니다. 자세한 내용은 [`docs/03_PROJECT_BOOTSTRAP.md`](docs/03_PROJECT_BOOTSTRAP.md)를 참고합니다.
+
 ## 외부 스킬 연동
 
 이 저장소는 아래 시스템을 **어댑터 방식**으로 연결합니다.

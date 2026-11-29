@@ -95,7 +95,7 @@ draft
 6. Git에는 무엇이 바뀌었는지, Wiki에는 왜 바뀌었고 무엇을 반복하면 안 되는지 기록한다.
 7. `index.md`는 현재 유효한 문서를, `log.md`는 시간순 중요 사건을 가리킨다.
 8. 세션 종료마다 `current-state.md`와 handoff를 갱신한다.
-9. `scripts/wiki_lint.py`를 실행한다.
+9. Wiki lint를 실행한다. 게임 저장소에서는 `python .game-planner/tools/wiki_lint.py .game-wiki`, GamePlanner 저장소에서는 `python scripts/wiki_lint.py <wiki>`를 사용한다.
 10. 오래된 규칙은 증거와 현재 계약을 비교해 `superseded` 또는 `_archive`로 이동한다.
 
 ## 개인정보·보안
@@ -115,11 +115,11 @@ draft
 
 ## 산출물
 
-주요 템플릿은 다음을 사용한다.
+주요 템플릿은 다음을 사용한다. 게임 저장소에서는 부트스트랩이 복사한 `.game-planner/templates/`에, GamePlanner 저장소에서는 `templates/`에 있다.
 
-- `templates/INCIDENT.template.md`
-- `templates/HANDOFF.template.md`
-- `templates/WIKI_SCHEMA.template.md`
+- `INCIDENT.template.md`
+- `HANDOFF.template.md`
+- `WIKI_SCHEMA.template.md`
 
 ## 완료 게이트
 

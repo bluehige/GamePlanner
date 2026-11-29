@@ -32,7 +32,9 @@ description: Route any game-development request to the smallest safe sequence of
 1. **저장소 판독**
    - 저장소 지침, 현재 branch와 변경 파일, 최신 handoff를 읽는다.
    - `.game-wiki`가 있으면 `17-game-dev-memory`의 `PREFLIGHT`를 수행한다.
+   - `.game-planner/config.json`의 `state`에서 `current_stage`, `contract_status`, `source_plan`을 읽는다.
 2. **요청 분류**
+   - `INTAKE`: 작성된 기획서가 있고 `contract_status`가 `approved`가 아님 → `02`의 `INTAKE` 모드, `03`
    - `DISCOVER`: 아이디어 후보가 필요함 → `01`
    - `FOUNDATION`: 핵심 결정이 미정 또는 충돌함 → `02`, `03`
    - `PROVE`: 재미·기술 가정을 검증해야 함 → `04`
@@ -51,12 +53,14 @@ description: Route any game-development request to the smallest safe sequence of
    - 아직 결정되지 않은 상위 계약을 하위 구현 스킬로 메우지 않는다.
 4. **Route Packet 작성**
    - 사실, 가정, 누락, 선택한 순서, 생략한 단계와 이유를 기록한다.
+   - 단계의 완료 게이트를 통과하면 `state.current_stage`를 다음 단계 번호로 갱신한다.
 5. **실행**
    - 선택한 스킬을 번호 순서로 호출한다.
 
 ## 하드 게이트
 
-- 승인된 Game Contract 또는 명시적 `throwaway prototype` 선언 없이 제품 코드를 시작하지 않는다.
+- 승인된 Game Contract 또는 명시적 `throwaway prototype` 선언 없이 제품 코드를 시작하지 않는다. 승인 여부는 `config.json`의 `state.contract_status`가 `approved`인지로 판정한다.
+- 기획서가 있다는 이유로 `02`를 건너뛰지 않는다. 기획서는 `INTAKE`를 거쳐야 계약이 된다.
 - Work Order 없이 중·고위험 파일 변경을 시작하지 않는다.
 - `15-game-verification-gate` 없이 완료를 주장하지 않는다.
 - 사용자 피드백, 실패, 범위 이탈, 중요한 결정이 생기면 `17-game-dev-memory`를 누락하지 않는다.
