@@ -85,7 +85,7 @@ class BootstrapProjectTests(unittest.TestCase):
             contract = target / "docs/foundation/GAME_CONTRACT.md"
             contract.write_text("custom\n", encoding="utf-8")
             _, skipped = bootstrap(target, "my-game", "My Game", "Godot", ["Windows"], "RPG")
-            self.assertIn(contract, skipped)
+            self.assertIn(contract.resolve(), skipped)  # the outcome holds resolved paths (no short 8.3 names)
             self.assertEqual("custom\n", contract.read_text(encoding="utf-8"))
 
     def test_config_records_state_and_every_listed_path_exists(self) -> None:
@@ -141,7 +141,7 @@ class BootstrapProjectTests(unittest.TestCase):
             self.assertEqual(1, text.count(AGENTS_BLOCK_END))
             self.assertIn("game-production-router", text)
             self.assertIn(".agents/skills/my-game-foundation/SKILL.md", text)
-            self.assertIn(agents, skipped)
+            self.assertIn(agents.resolve(), skipped)
 
             bootstrap(target, "my-game", "My Game", "Godot", ["Windows"], "RPG", force=True)
             forced = agents.read_text(encoding="utf-8")

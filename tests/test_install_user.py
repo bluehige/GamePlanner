@@ -38,7 +38,7 @@ class InstallUserTests(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()
         self.addCleanup(self._temp.cleanup)
-        self.temp = Path(self._temp.name)
+        self.temp = Path(self._temp.name).resolve()  # the script prints resolved paths (no short 8.3 names)
         self.home = self.temp / "home"
 
     def install(self, *extra: str) -> tuple[int, str]:
