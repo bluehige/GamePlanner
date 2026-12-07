@@ -10,6 +10,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from .gp import use_utf8_output
+except ImportError:
+    _HERE = str(Path(__file__).resolve().parent)
+    if _HERE not in sys.path:
+        sys.path.insert(0, _HERE)
+    from gp import use_utf8_output  # type: ignore[no-redef]
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOCK = REPO_ROOT / "external/UPSTREAMS.lock.json"
 
@@ -81,7 +89,10 @@ def install_one(upstream: dict[str, Any], destination: Path, update: bool, dry_r
         ).stdout.strip()
         if actual != pinned_ref:
             raise RuntimeError(f"{upstream_id}: expected {pinned_ref}, got {actual}")
-    print(f"installed {upstream_id} at {pinned_ref}")
+    if dry_run:
+        print(f"would install {upstream_id} at {pinned_ref} (dry run: nothing was run)")
+    else:
+        print(f"installed {upstream_id} at {pinned_ref}")
 
 
 def print_catalog(upstreams: list[dict[str, Any]]) -> None:
@@ -94,6 +105,7 @@ def print_catalog(upstreams: list[dict[str, Any]]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
     parser.add_argument("--destination", type=Path, default=Path(".game-planner/upstreams"))

@@ -4,122 +4,215 @@
 from __future__ import annotations
 
 import argparse
+import difflib
+import fnmatch
 import json
 import re
 import shutil
+import subprocess
 import sys
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
+from typing import Any
+
+try:
+    from .gp import (
+        AGENTS_BLOCK_END,
+        AGENTS_BLOCK_START,
+        CONFIG_FILE,
+        HASH_METHOD,
+        INSTALL_RECORD,
+        INSTALL_RECORD_VERSION,
+        content_hash,
+        extract_block,
+        file_hash,
+        read_install_record,
+        use_utf8_output,
+    )
+except ImportError:
+    sys.dont_write_bytecode = True
+    _HERE = str(Path(__file__).resolve().parent)
+    if _HERE not in sys.path:
+        sys.path.insert(0, _HERE)
+    from gp import (  # type: ignore[no-redef]
+        AGENTS_BLOCK_END,
+        AGENTS_BLOCK_START,
+        CONFIG_FILE,
+        HASH_METHOD,
+        INSTALL_RECORD,
+        INSTALL_RECORD_VERSION,
+        content_hash,
+        extract_block,
+        file_hash,
+        read_install_record,
+        use_utf8_output,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = REPO_ROOT / "templates"
-AGENTS_BLOCK_START = "<!-- game-planner:start -->"
-AGENTS_BLOCK_END = "<!-- game-planner:end -->"
-TOOL_SCRIPTS = ["validate_work_order.py", "wiki_lint.py"]
+TOOL_SCRIPTS = ["validate_work_order.py", "wiki_lint.py", "gp.py"]
 TOOL_SCHEMAS = ["work-order.schema.json", "incident.schema.json"]
+CONFIG_SCHEMA_VERSION = "1.1"
+GP_CONFIG_SCHEMA_VERSIONS = {"1.0", "1.1"}
+# Projects installed before install.json existed were installed from this release.
+LEGACY_BASELINE_REF = "v0.2.0"
+BACKUP_ROOT = ".game-planner/backups"
+WIKI_SCHEMA = ".game-wiki/SCHEMA.md"
+AGENTS_FILE = "AGENTS.md"
+WIKI_DIRS = [
+    "raw/sessions", "raw/tool-logs", "raw/screenshots", "raw/playtest-notes",
+    "project/systems", "decisions", "incidents", "rules", "experiments",
+    "playtests", "verifications", "releases", "handoffs", "_archive",
+]
+PRODUCTION_DIRS = [
+    "work-orders", "impacts", "art", "assets", "balance", "implementation",
+    "incidents", "data-validation", "verification", "playtests", "releases",
+]
+GITATTRIBUTES_FILE = ".gitattributes"
+GITATTRIBUTES_START = "# game-planner:start"
+GITATTRIBUTES_END = "# game-planner:end"
+GITATTRIBUTES_BLOCK = "\n".join(
+    [
+        GITATTRIBUTES_START,
+        "# GamePlanner files keep LF line endings on every OS so hashes and diffs stay stable.",
+        ".game-planner/** text=auto eol=lf",
+        ".game-wiki/** text=auto eol=lf",
+        "docs/foundation/** text=auto eol=lf",
+        "docs/game-planner/** text=auto eol=lf",
+        ".agents/skills/** text=auto eol=lf",
+        GITATTRIBUTES_END,
+    ]
+)
+USER_FILES_NOTE = (
+    "User files (contracts, docs/foundation, the project skill, wiki records, "
+    "AGENTS.md outside the block) were not touched."
+)
 
 
-def render_template(name: str, replacements: dict[str, str]) -> str:
-    text = (TEMPLATES / name).read_text(encoding="utf-8")
+class UpgradeError(Exception):
+    """The target cannot be upgraded; the message says why."""
+
+
+# Reading GamePlanner release files ------------------------------------------------
+
+
+def git_output(repo_root: Path, *args: str) -> bytes | None:
+    """Run git in repo_root and return stdout, or None when git is missing or fails."""
+    try:
+        completed = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, check=False)
+    except OSError:
+        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def is_git_toplevel(repo_root: Path) -> bool:
+    output = git_output(repo_root, "rev-parse", "--show-toplevel")
+    if output is None:
+        return False
+    try:
+        return Path(output.decode("utf-8").strip()).resolve() == repo_root.resolve()
+    except (OSError, ValueError):
+        return False
+
+
+def source_info(repo_root: Path) -> dict[str, Any]:
+    """Return the GamePlanner commit and whether it had uncommitted changes (None when unknown)."""
+    if not is_git_toplevel(repo_root):
+        return {"commit": None, "dirty": None}
+    head = git_output(repo_root, "rev-parse", "--verify", "HEAD")
+    status = git_output(repo_root, "status", "--porcelain", "--untracked-files=normal")
+    return {
+        "commit": head.decode("utf-8").strip() if head else None,
+        "dirty": None if status is None else bool(status.strip()),
+    }
+
+
+class GamePlannerSource:
+    """Read GamePlanner files from the working tree, or from a Git ref with `git show`."""
+
+    def __init__(self, repo_root: Path = REPO_ROOT, ref: str | None = None) -> None:
+        self.repo_root = repo_root
+        self.ref = ref
+
+    def available(self) -> bool:
+        if self.ref is None:
+            return True
+        return is_git_toplevel(self.repo_root) and git_output(
+            self.repo_root, "rev-parse", "--verify", "--quiet", f"{self.ref}^{{commit}}"
+        ) is not None
+
+    def read(self, relative: str) -> str | None:
+        if self.ref is None:
+            try:
+                return (self.repo_root / relative).read_text(encoding="utf-8")
+            except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+                return None
+        data = git_output(self.repo_root, "show", f"{self.ref}:{relative}")
+        if data is None:
+            return None
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+    def files(self, folder: str) -> list[str]:
+        """Return the files below `folder` as repository-relative POSIX paths."""
+        if self.ref is None:
+            base = self.repo_root / folder
+            if not base.is_dir():
+                return []
+            return sorted(path.relative_to(self.repo_root).as_posix() for path in base.rglob("*") if path.is_file())
+        data = git_output(self.repo_root, "ls-tree", "-r", "-z", "--full-name", "--name-only", self.ref, "--", folder)
+        if data is None:
+            return []
+        return sorted(name for name in data.decode("utf-8").split("\0") if name)
+
+
+@dataclass
+class InstallSet:
+    """What one GamePlanner version installs for one project, as text with LF line endings."""
+
+    managed: dict[str, str]
+    block: str | None
+    wiki_schema: str | None
+    documents: dict[str, tuple[str, str]]
+    templates: dict[str, str]
+
+
+def fill(text: str, replacements: dict[str, str]) -> str:
     for key, value in replacements.items():
         text = text.replace("{{" + key + "}}", value)
     return text
 
 
-def write_file(path: Path, content: str, force: bool, created: list[Path], skipped: list[Path]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not force:
-        skipped.append(path)
-        return
-    path.write_text(content.rstrip() + "\n", encoding="utf-8")
-    created.append(path)
+def as_installed(text: str) -> str:
+    return text.rstrip() + "\n"
 
 
-def valid_slug(value: str) -> bool:
-    return bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value))
+def render_template(name: str, replacements: dict[str, str]) -> str:
+    return fill((TEMPLATES / name).read_text(encoding="utf-8"), replacements)
 
 
-def game_planner_version() -> str:
-    try:
-        plugin = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return "unknown"
-    return str(plugin.get("version", "unknown"))
-
-
-def upsert_agents_block(
-    path: Path, block: str, force: bool, created: list[Path], skipped: list[Path]
-) -> None:
-    """Add the GamePlanner block to AGENTS.md without touching the rest of the file."""
-    block = block.strip()
-    if not path.exists():
-        path.write_text(block + "\n", encoding="utf-8")
-        created.append(path)
-        return
-    # Read and write without newline translation so the existing rules keep their line endings.
-    with path.open(encoding="utf-8", newline="") as handle:
-        text = handle.read()
-    newline = "\r\n" if "\r\n" in text else "\n"
-    block = block.replace("\n", newline)
-    start = text.find(AGENTS_BLOCK_START)
-    end = text.find(AGENTS_BLOCK_END)
-    if start != -1 and end > start:
-        if not force:
-            skipped.append(path)
-            return
-        text = text[:start] + block + text[end + len(AGENTS_BLOCK_END):]
-    else:
-        text = text.rstrip() + newline * 2 + block
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(text.rstrip() + newline)
-    created.append(path)
-
-
-def install_plan(
-    target: Path, plan: Path, force: bool, created: list[Path], skipped: list[Path]
-) -> str:
-    """Make the design document available inside the game repository and return its relative path."""
-    plan = plan.resolve()
-    try:
-        return plan.relative_to(target).as_posix()
-    except ValueError:
-        pass
-    destination = target / "docs/foundation/source" / plan.name
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and not force:
-        skipped.append(destination)
-    else:
-        shutil.copy2(plan, destination)
-        created.append(destination)
-    return destination.relative_to(target).as_posix()
-
-
-def bootstrap(
-    target: Path,
+def replacements_for(
     slug: str,
     game_title: str,
     engine: str,
     platforms: list[str],
     genre: str,
-    force: bool = False,
-    plan: Path | None = None,
-    install_skills: bool = False,
-) -> tuple[list[Path], list[Path]]:
-    target = target.resolve()
-    target.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    skipped: list[Path] = []
-    platform_text = ", ".join(platforms) if platforms else "UNSET"
-    source_plan = install_plan(target, plan, force, created, skipped) if plan else None
-    replacements = {
+    source_plan: str | None,
+    plan_version: str = "UNSET",
+) -> dict[str, str]:
+    return {
         "project_slug": slug,
         "game_title": game_title,
         "engine": engine,
-        "platforms": platform_text,
+        "platforms": ", ".join(platforms) if platforms else "UNSET",
         "genre": genre,
         "source_plan": source_plan or "UNSET",
+        "source_plan_version": plan_version,
     }
 
+
+def document_map(slug: str, with_plan_intake: bool) -> dict[str, str]:
+    """User documents made from templates: destination -> template name."""
     mapping = {
         "docs/foundation/GAME_CONTRACT.md": "GAME_CONTRACT.template.md",
         "docs/foundation/CONTEXT.md": "CONTEXT.template.md",
@@ -128,40 +221,99 @@ def bootstrap(
         "docs/foundation/PROTOTYPE_BRIEF.md": "PROTOTYPE_BRIEF.template.md",
         "docs/foundation/GAME_DESIGN_SPEC.md": "GAME_DESIGN_SPEC.template.md",
         f".agents/skills/{slug}-foundation/SKILL.md": "PROJECT_FOUNDATION_SKILL.template.md",
-        ".game-wiki/SCHEMA.md": "WIKI_SCHEMA.template.md",
     }
-    if source_plan:
+    if with_plan_intake:
         mapping["docs/foundation/PLAN_INTAKE.md"] = "PLAN_INTAKE.template.md"
-    for destination, template_name in mapping.items():
-        write_file(target / destination, render_template(template_name, replacements), force, created, skipped)
+    return mapping
 
-    # Skills refer to these copies so they keep working outside the GamePlanner repository.
+
+def build_install_set(
+    source: GamePlannerSource,
+    replacements: dict[str, str],
+    slug: str,
+    install_skills: bool,
+    with_plan_intake: bool,
+) -> InstallSet:
+    templates: dict[str, str] = {}
+    for relative in source.files("templates"):
+        parts = relative.split("/")
+        if len(parts) == 2 and fnmatch.fnmatchcase(parts[1], "*.template.*"):
+            text = source.read(relative)
+            if text is not None:
+                templates[parts[1]] = text
+
+    # Managed files: GamePlanner owns them and --upgrade refreshes them.
+    managed: dict[str, str] = {}
     for name in TOOL_SCRIPTS:
-        content = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
-        write_file(target / ".game-planner/tools" / name, content, force, created, skipped)
+        text = source.read(f"scripts/{name}")
+        if text is not None:
+            managed[f".game-planner/tools/{name}"] = as_installed(text)
     for name in TOOL_SCHEMAS:
-        content = (REPO_ROOT / "schemas" / name).read_text(encoding="utf-8")
-        write_file(target / ".game-planner/schemas" / name, content, force, created, skipped)
-    for template in sorted(TEMPLATES.glob("*.template.*")):
-        content = template.read_text(encoding="utf-8")
-        write_file(target / ".game-planner/templates" / template.name, content, force, created, skipped)
+        text = source.read(f"schemas/{name}")
+        if text is not None:
+            managed[f".game-planner/schemas/{name}"] = as_installed(text)
+    for name in sorted(templates):
+        managed[f".game-planner/templates/{name}"] = as_installed(templates[name])
     if install_skills:
-        for skill in sorted((REPO_ROOT / "skills").glob("*/SKILL.md")):
-            content = skill.read_text(encoding="utf-8")
-            write_file(
-                target / ".agents/skills" / skill.parent.name / "SKILL.md", content, force, created, skipped
-            )
+        for relative in source.files("skills"):
+            parts = relative.split("/")
+            if len(parts) == 3 and parts[2] == "SKILL.md":
+                text = source.read(relative)
+                if text is not None:
+                    managed[f".agents/skills/{parts[1]}/SKILL.md"] = as_installed(text)
 
-    config = {
-        "schema_version": "1.1",
-        "game_planner_version": game_planner_version(),
+    documents = {
+        destination: (name, as_installed(fill(templates[name], replacements)))
+        for destination, name in document_map(slug, with_plan_intake).items()
+        if name in templates
+    }
+    block_template = templates.get("AGENTS_BLOCK.template.md")
+    schema_template = templates.get("WIKI_SCHEMA.template.md")
+    return InstallSet(
+        managed=managed,
+        block=fill(block_template, replacements).strip() if block_template is not None else None,
+        wiki_schema=as_installed(fill(schema_template, replacements)) if schema_template is not None else None,
+        documents=documents,
+        templates=templates,
+    )
+
+
+def valid_slug(value: str) -> bool:
+    return bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value))
+
+
+def game_planner_version(repo_root: Path = REPO_ROOT) -> str:
+    try:
+        plugin = json.loads((repo_root / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return "unknown"
+    return str(plugin.get("version", "unknown"))
+
+
+def default_skill_sequence() -> list[str]:
+    return [f"{i:02d}" for i in range(19)] + ["90"]
+
+
+def build_config(
+    slug: str,
+    game_title: str,
+    engine: str,
+    platforms: list[str],
+    genre: str,
+    source_plan: str | None,
+    install_skills: bool,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    return {
+        "schema_version": CONFIG_SCHEMA_VERSION,
+        "game_planner_version": game_planner_version(repo_root),
         "project_slug": slug,
         "game_title": game_title,
         "engine": engine,
         "platforms": platforms,
         "genre": genre,
         "created_at": date.today().isoformat(),
-        "skill_sequence": [f"{i:02d}" for i in range(19)] + ["90"],
+        "skill_sequence": default_skill_sequence(),
         "state": {
             "current_stage": "02",
             "contract_status": "draft",
@@ -185,28 +337,262 @@ def bootstrap(
             "wiki_lint": ".game-planner/tools/wiki_lint.py",
             "templates": ".game-planner/templates",
             "schemas": ".game-planner/schemas",
+            "gp": ".game-planner/tools/gp.py",
         },
         "skills_installed": install_skills,
     }
-    write_file(
-        target / ".game-planner/config.json",
-        json.dumps(config, ensure_ascii=False, indent=2),
-        force,
-        created,
-        skipped,
-    )
 
-    upsert_agents_block(
-        target / "AGENTS.md",
-        render_template("AGENTS_BLOCK.template.md", replacements),
-        force,
-        created,
-        skipped,
-    )
 
-    next_action = (
-        f"Run 02 INTAKE on {source_plan}." if source_plan else "Complete the Game Contract."
-    )
+def merge_config(old: dict[str, Any], fresh: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Merge config.json key by key for --upgrade and return (merged, changed keys).
+
+    GamePlanner keys are replaced, the project's values and hand-added keys stay, and keys that a
+    newer version adds are filled in only when they are missing.
+    """
+    merged = dict(old)
+    changed: list[str] = []
+    for key in ("game_planner_version", "tools", "skill_sequence"):
+        if merged.get(key) != fresh[key]:
+            merged[key] = fresh[key]
+            changed.append(key)
+    if old.get("schema_version") in GP_CONFIG_SCHEMA_VERSIONS and old.get("schema_version") != fresh["schema_version"]:
+        merged["schema_version"] = fresh["schema_version"]
+        changed.append("schema_version")
+    for key, value in fresh.items():
+        if key not in merged:
+            merged[key] = value
+            changed.append(f"+{key}")
+    documents = merged.get("documents")
+    if isinstance(documents, dict):
+        documents = dict(documents)
+        for key, value in fresh["documents"].items():
+            if key not in documents:
+                documents[key] = value
+                changed.append(f"+documents.{key}")
+        merged["documents"] = documents
+    return merged, changed
+
+
+# Planning and applying writes -------------------------------------------------------
+
+
+def read_keep_newlines(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def merge_block(existing: str | None, block: str, start: str, end: str, replace: bool) -> tuple[str | None, str]:
+    """Put a marked block into a text file and return (new text, action).
+
+    The new text is None when the block exists and `replace` is false. Lines outside the block
+    and the file's own line endings stay as they are. A new file uses LF.
+    """
+    block = block.strip()
+    if existing is None:
+        return block + "\n", "created"
+    newline = "\r\n" if "\r\n" in existing else "\n"
+    block = block.replace("\n", newline)
+    begin = existing.find(start)
+    finish = existing.find(end)
+    if begin != -1 and finish > begin:
+        if not replace:
+            return None, "skipped"
+        text = existing[:begin] + block + existing[finish + len(end):]
+        action = "replaced"
+    else:
+        text = existing.rstrip() + newline * 2 + block
+        action = "appended"
+    return text.rstrip() + newline, action
+
+
+@dataclass
+class Change:
+    relative: str
+    data: bytes
+    note: str = ""
+    copy_from: Path | None = None
+    existed: bool = False
+
+
+class Changes:
+    """Writes planned for one run. Nothing touches the disk until apply()."""
+
+    def __init__(self, target: Path) -> None:
+        self.target = target
+        self.items: list[Change] = []
+        self.skipped: list[str] = []
+
+    def put(self, relative: str, text: str, note: str = "") -> None:
+        existed = (self.target / relative).exists()
+        self.items.append(Change(relative, text.encode("utf-8"), note, existed=existed))
+
+    def write(self, relative: str, text: str, overwrite: bool) -> bool:
+        if (self.target / relative).exists() and not overwrite:
+            self.skipped.append(relative)
+            return False
+        self.put(relative, text)
+        return True
+
+    def copy(self, relative: str, source: Path, overwrite: bool) -> bool:
+        if (self.target / relative).exists() and not overwrite:
+            self.skipped.append(relative)
+            return False
+        existed = (self.target / relative).exists()
+        self.items.append(Change(relative, source.read_bytes(), copy_from=source, existed=existed))
+        return True
+
+    def block(self, relative: str, block: str, start: str, end: str, replace: bool) -> str:
+        text, action = merge_block(read_keep_newlines(self.target / relative), block, start, end, replace)
+        if text is None:
+            self.skipped.append(relative)
+        else:
+            self.put(relative, text, note=f"GamePlanner block {action}")
+        return action
+
+    def planned(self, relative: str) -> bool:
+        return any(item.relative == relative for item in self.items)
+
+    def to_back_up(self) -> list[str]:
+        """Existing files whose bytes the planned writes would change."""
+        result = []
+        for item in self.items:
+            path = self.target / item.relative
+            if path.is_file() and path.read_bytes() != item.data:
+                result.append(item.relative)
+        return result
+
+    def apply(self, dry_run: bool, backup: bool) -> tuple[Path | None, list[str]]:
+        backed_up = self.to_back_up() if backup else []
+        backup_dir = next_backup_dir(self.target) if backed_up else None
+        if dry_run:
+            return backup_dir, backed_up
+        if backup_dir is not None:
+            for relative in backed_up:
+                destination = backup_dir / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.target / relative, destination)
+            ignore = self.target / BACKUP_ROOT / ".gitignore"
+            if not ignore.exists():
+                ignore.write_bytes(b"# Local backups made by GamePlanner bootstrap; not for commits.\n*\n")
+        for item in self.items:
+            path = self.target / item.relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if item.copy_from is not None:
+                shutil.copy2(item.copy_from, path)
+            else:
+                path.write_bytes(item.data)
+        return backup_dir, backed_up
+
+
+def next_backup_dir(target: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = target / BACKUP_ROOT / stamp
+    counter = 2
+    while candidate.exists():
+        candidate = target / BACKUP_ROOT / f"{stamp}-{counter}"
+        counter += 1
+    return candidate
+
+
+def now_text() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def modified_text(path: Path) -> str:
+    return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+
+
+def dump_json(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+@dataclass
+class Outcome:
+    """What a bootstrap or upgrade run did (or, with dry_run, would do)."""
+
+    target: Path
+    dry_run: bool = False
+    created: list[Path] = field(default_factory=list)
+    skipped: list[Path] = field(default_factory=list)
+    changes: list[Change] = field(default_factory=list)
+    backup_dir: Path | None = None
+    backed_up: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    kept: list[tuple[str, str]] = field(default_factory=list)
+    manual: list[tuple[str, str, int | None]] = field(default_factory=list)
+    missing_documents: list[str] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
+    summary: str = ""
+
+
+def finish(outcome: Outcome, changes: Changes, backup: bool) -> Outcome:
+    if not outcome.dry_run:
+        changes.target.mkdir(parents=True, exist_ok=True)
+    outcome.backup_dir, outcome.backed_up = changes.apply(outcome.dry_run, backup)
+    outcome.changes = list(changes.items)
+    # Absolute paths below the resolved target, as bootstrap() has always returned them.
+    outcome.created = [changes.target / item.relative for item in changes.items]
+    outcome.skipped = [changes.target / relative for relative in changes.skipped]
+    return outcome
+
+
+# Bootstrap (default and --force) ------------------------------------------------------
+
+
+def run_bootstrap(
+    target: Path,
+    slug: str,
+    game_title: str,
+    engine: str,
+    platforms: list[str],
+    genre: str,
+    force: bool = False,
+    plan: Path | None = None,
+    install_skills: bool = False,
+    *,
+    dry_run: bool = False,
+    gitattributes: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> Outcome:
+    target = target.resolve()
+    outcome = Outcome(target=target, dry_run=dry_run)
+    changes = Changes(target)
+    config_existed = (target / CONFIG_FILE).is_file()
+    old_record, record_error = read_install_record(target)
+    if record_error:
+        outcome.notices.append(f"{record_error}; the install record was left as it is")
+
+    source_plan = None
+    plan_entry = None
+    if plan is not None:
+        plan = plan.resolve()
+        try:
+            source_plan = plan.relative_to(target).as_posix()
+        except ValueError:
+            source_plan = f"docs/foundation/source/{plan.name}"
+            changes.copy(source_plan, plan, force)
+        plan_entry = {"path": source_plan, "sha256": file_hash(plan), "modified_at": modified_text(plan)}
+    plan_version = f"sha256:{plan_entry['sha256']}, modified {plan_entry['modified_at']}" if plan_entry else "UNSET"
+    replacements = replacements_for(slug, game_title, engine, platforms, genre, source_plan, plan_version)
+    install = build_install_set(GamePlannerSource(repo_root), replacements, slug, install_skills, bool(source_plan))
+
+    foundation_skill = f".agents/skills/{slug}-foundation/SKILL.md"
+    for destination, (_, text) in install.documents.items():
+        changes.write(destination, text, force)
+        if destination == foundation_skill and install.wiki_schema is not None:
+            changes.write(WIKI_SCHEMA, install.wiki_schema, force)
+    # Skills refer to these copies so they keep working outside the GamePlanner repository.
+    for destination, text in install.managed.items():
+        changes.write(destination, text, force)
+
+    config = build_config(slug, game_title, engine, platforms, genre, source_plan, install_skills, repo_root)
+    config_written = changes.write(CONFIG_FILE, dump_json(config), force)
+    if install.block is not None:
+        changes.block(AGENTS_FILE, install.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, force)
+
+    next_action = f"Run 02 INTAKE on {source_plan}." if source_plan else "Complete the Game Contract."
     initial_files = {
         ".game-wiki/index.md": f"# {game_title} Wiki Index\n\n- [Current State](current-state.md)\n- [Timeline](log.md)\n",
         ".game-wiki/log.md": f"# {game_title} Development Log\n\n- {date.today().isoformat()}: GamePlanner bootstrap created.\n",
@@ -216,34 +602,413 @@ def bootstrap(
         ),
     }
     for destination, content in initial_files.items():
-        write_file(target / destination, content, force, created, skipped)
+        changes.write(destination, as_installed(content), force)
+    for directory in WIKI_DIRS:
+        changes.write(f".game-wiki/{directory}/.gitkeep", "\n", force)
+    for directory in PRODUCTION_DIRS:
+        changes.write(f"docs/game-planner/{directory}/.gitkeep", "\n", force)
+    if gitattributes:
+        changes.block(GITATTRIBUTES_FILE, GITATTRIBUTES_BLOCK, GITATTRIBUTES_START, GITATTRIBUTES_END, force)
 
-    wiki_dirs = [
-        "raw/sessions", "raw/tool-logs", "raw/screenshots", "raw/playtest-notes",
-        "project/systems", "decisions", "incidents", "rules", "experiments",
-        "playtests", "verifications", "releases", "handoffs", "_archive",
-    ]
-    for directory in wiki_dirs:
-        write_file(target / ".game-wiki" / directory / ".gitkeep", "", force, created, skipped)
+    record = bootstrap_record(
+        target, changes, install, old_record, record_error, config_existed, force,
+        plan_entry if config_written else None, repo_root,
+    )
+    if record is not None:
+        changes.put(INSTALL_RECORD, dump_json(record), note="install record")
+    elif config_existed and old_record is None and record_error is None:
+        outcome.notices.append(
+            "this project has no install record; run --upgrade to compare its files with the original "
+            "release and create one"
+        )
+    return finish(outcome, changes, backup=force)
 
-    production_dirs = [
-        "work-orders", "impacts", "art", "assets", "balance", "implementation",
-        "incidents", "data-validation", "verification", "playtests", "releases",
-    ]
-    for directory in production_dirs:
-        write_file(target / "docs/game-planner" / directory / ".gitkeep", "", force, created, skipped)
 
-    return created, skipped
+def bootstrap_record(
+    target: Path,
+    changes: Changes,
+    install: InstallSet,
+    old_record: dict[str, Any] | None,
+    record_error: str | None,
+    config_existed: bool,
+    force: bool,
+    plan_entry: dict[str, Any] | None,
+    repo_root: Path,
+) -> dict[str, Any] | None:
+    """Return the install record to write, or None to leave it alone.
+
+    A record holds the hash of what GamePlanner put in place. A file that was skipped keeps its old
+    entry, or is recorded only when it already equals what this version installs.
+    """
+    if record_error is not None or (config_existed and old_record is None and not force):
+        return None
+    keep_old = old_record is not None and config_existed and not force
+    old = old_record if keep_old else {}
+
+    def entry(relative: str, new_hash: str, section: str, current: str | None) -> str | None:
+        if changes.planned(relative):
+            return new_hash
+        if relative in (old.get(section) or {}):
+            return old[section][relative]
+        return new_hash if current == new_hash else None
+
+    managed = {}
+    for relative, text in install.managed.items():
+        value = entry(relative, content_hash(text), "managed", file_hash(target / relative))
+        if value is not None:
+            managed[relative] = value
+    blocks = {}
+    if install.block is not None:
+        current_block = extract_block(read_keep_newlines(target / AGENTS_FILE) or "")
+        value = entry(
+            AGENTS_FILE, content_hash(install.block), "blocks",
+            content_hash(current_block) if current_block is not None else None,
+        )
+        if value is not None:
+            blocks[AGENTS_FILE] = value
+    wiki_schema = {}
+    if install.wiki_schema is not None:
+        value = entry(WIKI_SCHEMA, content_hash(install.wiki_schema), "wiki_schema", file_hash(target / WIKI_SCHEMA))
+        if value is not None:
+            wiki_schema[WIKI_SCHEMA] = value
+    documents = dict(old.get("document_templates") or {})
+    for relative, (name, _) in install.documents.items():
+        if changes.planned(relative) or relative not in documents and file_hash(target / relative) == content_hash(
+            install.documents[relative][1]
+        ):
+            documents[relative] = {"template": name, "sha256": content_hash(install.templates[name])}
+
+    if keep_old:
+        record = dict(old_record)
+        record.update(managed=managed, blocks=blocks, wiki_schema=wiki_schema, document_templates=documents)
+        return record
+    return {
+        "record_version": INSTALL_RECORD_VERSION,
+        "game_planner_version": game_planner_version(repo_root),
+        "source": source_info(repo_root),
+        "installed_at": now_text(),
+        "installed_by": "bootstrap_project.py --force" if force else "bootstrap_project.py",
+        "hash_method": HASH_METHOD,
+        "managed": managed,
+        "blocks": blocks,
+        "wiki_schema": wiki_schema,
+        "document_templates": documents,
+        "plan": plan_entry,
+    }
+
+
+def bootstrap(
+    target: Path,
+    slug: str,
+    game_title: str,
+    engine: str,
+    platforms: list[str],
+    genre: str,
+    force: bool = False,
+    plan: Path | None = None,
+    install_skills: bool = False,
+    *,
+    dry_run: bool = False,
+    gitattributes: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> tuple[list[Path], list[Path]]:
+    outcome = run_bootstrap(
+        target, slug, game_title, engine, platforms, genre, force, plan, install_skills,
+        dry_run=dry_run, gitattributes=gitattributes, repo_root=repo_root,
+    )
+    return outcome.created, outcome.skipped
+
+
+# Upgrade ------------------------------------------------------------------------------
+
+
+def added_line_count(old: str | None, new: str) -> int | None:
+    if old is None:
+        return None
+    diff = difflib.ndiff(old.splitlines(), new.splitlines())
+    return sum(1 for line in diff if line.startswith("+ "))
+
+
+def run_upgrade(
+    target: Path,
+    *,
+    dry_run: bool = False,
+    gitattributes: bool = False,
+    baseline_ref: str = LEGACY_BASELINE_REF,
+    repo_root: Path = REPO_ROOT,
+) -> Outcome:
+    """Refresh managed files, merge config.json, and leave user files alone."""
+    target = target.resolve()
+    outcome = Outcome(target=target, dry_run=dry_run)
+    try:
+        config = json.loads((target / CONFIG_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise UpgradeError(f"{target / CONFIG_FILE} does not exist; run the bootstrap without --upgrade first") from None
+    except (OSError, ValueError) as exc:
+        raise UpgradeError(f"cannot read {CONFIG_FILE}: {exc}") from None
+    if not isinstance(config, dict):
+        raise UpgradeError(f"{CONFIG_FILE} must contain a JSON object")
+    old_record, record_error = read_install_record(target)
+    if record_error:
+        raise UpgradeError(record_error)
+    slug = config.get("project_slug")
+    if not isinstance(slug, str) or not valid_slug(slug):
+        raise UpgradeError(f"{CONFIG_FILE} has no valid project_slug")
+
+    state = config.get("state") if isinstance(config.get("state"), dict) else {}
+    source_plan = state.get("source_plan") if isinstance(state.get("source_plan"), str) else None
+    platforms = config.get("platforms") if isinstance(config.get("platforms"), list) else []
+    game_title = str(config.get("game_title") or slug)
+    engine = str(config.get("engine") or "UNSET")
+    genre = str(config.get("genre") or "UNSET")
+    install_skills = config.get("skills_installed") is True
+    with_plan_intake = bool(source_plan) or (target / "docs/foundation/PLAN_INTAKE.md").is_file()
+    replacements = replacements_for(slug, game_title, engine, platforms, genre, source_plan)
+    new = build_install_set(GamePlannerSource(repo_root), replacements, slug, install_skills, with_plan_intake)
+
+    # The "original" of each file is what GamePlanner put there: from the install record, or for
+    # projects installed before records existed, from the baseline release rendered with config values.
+    baseline: InstallSet | None = None
+    if old_record is not None:
+        judged_by = "install record"
+        original_managed = dict(old_record.get("managed") or {})
+        original_blocks = dict(old_record.get("blocks") or {})
+        original_schema = dict(old_record.get("wiki_schema") or {})
+        original_templates = {
+            relative: entry.get("sha256")
+            for relative, entry in (old_record.get("document_templates") or {}).items()
+            if isinstance(entry, dict)
+        }
+    else:
+        baseline_source = GamePlannerSource(repo_root, baseline_ref)
+        if baseline_source.available():
+            baseline = build_install_set(baseline_source, replacements, slug, install_skills, with_plan_intake)
+        if baseline is not None and baseline.managed:
+            judged_by = f"git show {baseline_ref}"
+            original_managed = {relative: content_hash(text) for relative, text in baseline.managed.items()}
+            original_blocks = {AGENTS_FILE: content_hash(baseline.block)} if baseline.block is not None else {}
+            original_schema = (
+                {WIKI_SCHEMA: content_hash(baseline.wiki_schema)} if baseline.wiki_schema is not None else {}
+            )
+            original_templates = {
+                relative: content_hash(baseline.templates[name]) for relative, (name, _) in baseline.documents.items()
+            }
+        else:
+            baseline = None
+            judged_by = "nothing (baseline unreadable)"
+            original_managed, original_blocks, original_schema, original_templates = {}, {}, {}, {}
+            outcome.notices.append(
+                f"no install record, and {baseline_ref} could not be read from {repo_root} with git; "
+                "existing GamePlanner files that differ from this version were kept"
+            )
+
+    changes = Changes(target)
+    record_managed: dict[str, str] = {}
+
+    def judge(relative: str, new_text: str, original: str | None, current: str | None, label: str = "") -> str | None:
+        """Plan one managed item and return the hash to record (None when unknown)."""
+        new_hash = content_hash(new_text)
+        name = label or relative
+        if current is None:
+            return new_hash  # caller plans the creation
+        if current == new_hash:
+            outcome.unchanged.append(name)
+            return new_hash
+        if original is not None and current == original:
+            return new_hash  # caller plans the update
+        reason = "differs from the GamePlanner original" if original is not None else "no original to compare with"
+        outcome.kept.append((name, reason))
+        return original
+
+    for relative, text in new.managed.items():
+        current = file_hash(target / relative)
+        value = judge(relative, text, original_managed.get(relative), current)
+        if current is None:
+            changes.put(relative, text, note="created")
+        elif current != content_hash(text) and value == content_hash(text):
+            changes.put(relative, text, note="updated")
+        if value is not None:
+            record_managed[relative] = value
+    for relative in sorted(set(original_managed) - set(new.managed)):
+        if (target / relative).exists():
+            outcome.notices.append(f"{relative} is no longer shipped by GamePlanner; it was left in place")
+
+    record_schema: dict[str, str] = {}
+    if new.wiki_schema is not None:
+        current = file_hash(target / WIKI_SCHEMA)
+        original = original_schema.get(WIKI_SCHEMA)
+        value = judge(WIKI_SCHEMA, new.wiki_schema, original, current)
+        new_hash = content_hash(new.wiki_schema)
+        if current is None:
+            changes.put(WIKI_SCHEMA, new.wiki_schema, note="created")
+        elif current != new_hash and value == new_hash:
+            changes.put(WIKI_SCHEMA, new.wiki_schema, note="updated")
+        elif current != new_hash and original is not None and original != new_hash:
+            old_text = baseline.wiki_schema if baseline is not None else None
+            outcome.manual.append((WIKI_SCHEMA, ".game-planner/templates/WIKI_SCHEMA.template.md",
+                                   added_line_count(old_text, new.wiki_schema)))
+        if value is not None:
+            record_schema[WIKI_SCHEMA] = value
+
+    record_blocks: dict[str, str] = {}
+    if new.block is not None:
+        existing = read_keep_newlines(target / AGENTS_FILE)
+        current_block = extract_block(existing) if existing is not None else None
+        new_hash = content_hash(new.block)
+        if current_block is None:
+            changes.block(AGENTS_FILE, new.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=False)
+            record_blocks[AGENTS_FILE] = new_hash
+        else:
+            value = judge(
+                AGENTS_FILE, new.block, original_blocks.get(AGENTS_FILE), content_hash(current_block),
+                label=f"{AGENTS_FILE} (GamePlanner block)",
+            )
+            if content_hash(current_block) != new_hash and value == new_hash:
+                changes.block(AGENTS_FILE, new.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=True)
+            if value is not None:
+                record_blocks[AGENTS_FILE] = value
+
+    fresh = build_config(slug, game_title, engine, platforms, genre, source_plan, install_skills, repo_root)
+    merged, changed_keys = merge_config(config, fresh)
+    if merged != config:
+        changes.put(CONFIG_FILE, dump_json(merged), note="merged: " + ", ".join(changed_keys))
+
+    if gitattributes:
+        changes.block(GITATTRIBUTES_FILE, GITATTRIBUTES_BLOCK, GITATTRIBUTES_START, GITATTRIBUTES_END, replace=False)
+
+    # User documents are never written. Point at the ones whose template gained or lost lines.
+    record_documents: dict[str, dict[str, str]] = {}
+    unknown_templates = False
+    for relative, (name, _) in new.documents.items():
+        if not (target / relative).is_file():
+            outcome.missing_documents.append(relative)
+            continue
+        new_template = content_hash(new.templates[name])
+        old_template = original_templates.get(relative)
+        if old_template is None:
+            unknown_templates = True
+        elif old_template != new_template:
+            old_text = None
+            copy_path = target / ".game-planner/templates" / name
+            if file_hash(copy_path) == old_template:
+                old_text = copy_path.read_text(encoding="utf-8")
+            elif baseline is not None:
+                old_text = baseline.templates.get(name)
+            outcome.manual.append((relative, f".game-planner/templates/{name}", added_line_count(old_text, new.templates[name])))
+        record_documents[relative] = {"template": name, "sha256": new_template}
+    if unknown_templates and old_record is not None:
+        outcome.notices.append("some documents have no template entry in the install record; their templates were not compared")
+
+    record = {
+        "record_version": INSTALL_RECORD_VERSION,
+        "game_planner_version": game_planner_version(repo_root),
+        "source": source_info(repo_root),
+        "installed_at": now_text(),
+        "installed_by": "bootstrap_project.py --upgrade",
+        "hash_method": HASH_METHOD,
+        "managed": record_managed,
+        "blocks": record_blocks,
+        "wiki_schema": record_schema,
+        "document_templates": record_documents,
+        "plan": old_record.get("plan") if old_record else None,
+        "previous": {
+            "game_planner_version": old_record.get("game_planner_version") if old_record else None,
+            "config_game_planner_version": config.get("game_planner_version"),
+            "judged_by": judged_by,
+        },
+    }
+    compared = ("game_planner_version", "source", "managed", "blocks", "wiki_schema", "document_templates", "plan")
+    if changes.items or old_record is None or any(record.get(key) != old_record.get(key) for key in compared):
+        changes.put(INSTALL_RECORD, dump_json(record), note="install record")
+
+    old_version = (old_record or {}).get("game_planner_version") or f"{config.get('game_planner_version', 'unknown')} (config)"
+    outcome.summary = f"{old_version} -> {record['game_planner_version']}, judged by {judged_by}"
+    return finish(outcome, changes, backup=True)
+
+
+# Command line -----------------------------------------------------------------------
+
+
+def relative_text(outcome: Outcome, path: Path) -> str:
+    try:
+        return path.resolve().relative_to(outcome.target).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def print_backup(outcome: Outcome) -> None:
+    if outcome.backup_dir is None:
+        return
+    where = relative_text(outcome, outcome.backup_dir)
+    if outcome.dry_run:
+        print(f"Would back up {len(outcome.backed_up)} file(s) to {where}/ before writing:")
+    else:
+        print(f"Backed up {len(outcome.backed_up)} file(s) to {where}/ before writing:")
+    for relative in outcome.backed_up:
+        print(f"  {relative}")
+
+
+def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
+    verb = "would be written" if outcome.dry_run else "written"
+    title = "dry run" if outcome.dry_run else "complete"
+    print(f"GamePlanner bootstrap {title}: {len(outcome.created)} {verb}, {len(outcome.skipped)} skipped")
+    for item in outcome.changes:
+        print(f"+ {item.relative}")
+    print_backup(outcome)
+    if outcome.skipped:
+        print(
+            "Existing files were not overwritten. Use --upgrade to refresh GamePlanner files and keep your "
+            "documents, or --force only after reviewing them (it overwrites filled-in documents)."
+        )
+    for notice in outcome.notices:
+        print(f"Note: {notice}")
+    if plan_given:
+        print("Next: ask the agent to run 02-game-foundation-director in INTAKE mode.")
+    if outcome.dry_run:
+        print("Dry run: nothing was written.")
+
+
+def print_upgrade(outcome: Outcome) -> None:
+    title = "GamePlanner upgrade dry run" if outcome.dry_run else "GamePlanner upgrade"
+    print(f"{title}: {outcome.summary}")
+    print_backup(outcome)
+    for item in outcome.changes:
+        print(f"{'~' if item.existed else '+'} {item.relative} ({item.note})")
+    if not outcome.changes:
+        print("Already up to date: nothing to write.")
+    print(f"Unchanged GamePlanner files: {len(outcome.unchanged)}")
+    if outcome.kept:
+        print("Kept because they differ from what GamePlanner installed (compare them by hand; --force overwrites after a backup):")
+        for relative, reason in outcome.kept:
+            print(f"- {relative}: {reason}")
+    if outcome.manual:
+        print(
+            "Templates changed. 이미 채운 문서에는 반영되지 않는다 "
+            "(documents already filled in are not updated). Move the new parts by hand:"
+        )
+        for relative, template, added in outcome.manual:
+            detail = f", {added} line(s) added" if added is not None else ""
+            print(f"- {relative} (compare with {template}{detail})")
+    if outcome.missing_documents:
+        print("Missing user documents (not recreated; run the bootstrap without --upgrade to add missing files):")
+        for relative in outcome.missing_documents:
+            print(f"- {relative}")
+    print(USER_FILES_NOTE)
+    for notice in outcome.notices:
+        print(f"Note: {notice}")
+    if outcome.dry_run:
+        print("Dry run: nothing was written.")
 
 
 def main(argv: list[str] | None = None) -> int:
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path)
-    parser.add_argument("--slug", required=True)
+    parser.add_argument("--slug", default=None, help="lowercase kebab-case project id (required unless --upgrade)")
     parser.add_argument("--title", default=None)
-    parser.add_argument("--engine", default="UNSET")
+    parser.add_argument("--engine", default=None, help="default: UNSET")
     parser.add_argument("--platform", action="append", default=[])
-    parser.add_argument("--genre", default="UNSET")
+    parser.add_argument("--genre", default=None, help="default: UNSET")
     parser.add_argument(
         "--plan",
         type=Path,
@@ -255,9 +1020,51 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="copy the numbered GamePlanner skills into .agents/skills/ of the target",
     )
-    parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite every GamePlanner path, including filled-in documents and config.json; "
+        "changed files are backed up to .game-planner/backups/ first",
+    )
+    parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="refresh GamePlanner-managed files and merge config.json; user documents stay untouched",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="show what would change without writing anything")
+    parser.add_argument(
+        "--gitattributes",
+        action="store_true",
+        help="add a block to the target .gitattributes that keeps GamePlanner files LF",
+    )
     args = parser.parse_args(argv)
 
+    if args.upgrade:
+        conflicting = [
+            flag
+            for flag, value in (
+                ("--slug", args.slug), ("--title", args.title), ("--engine", args.engine),
+                ("--platform", args.platform), ("--genre", args.genre), ("--plan", args.plan),
+                ("--install-skills", args.install_skills), ("--force", args.force),
+            )
+            if value
+        ]
+        if conflicting:
+            print(
+                "--upgrade reads the project values from .game-planner/config.json; "
+                f"do not combine it with {', '.join(conflicting)}"
+            )
+            return 2
+        try:
+            outcome = run_upgrade(args.target, dry_run=args.dry_run, gitattributes=args.gitattributes)
+        except UpgradeError as exc:
+            print(f"GamePlanner upgrade FAILED: {exc}")
+            return 2
+        print_upgrade(outcome)
+        return 0
+
+    if args.slug is None:
+        parser.error("the following arguments are required: --slug")
     if not valid_slug(args.slug):
         print("--slug must use lowercase kebab-case, for example my-game")
         return 2
@@ -265,24 +1072,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--plan file does not exist: {args.plan}")
         return 2
     title = args.title or args.slug.replace("-", " ").title()
-    created, skipped = bootstrap(
+    outcome = run_bootstrap(
         args.target,
         args.slug,
         title,
-        args.engine,
+        args.engine or "UNSET",
         args.platform,
-        args.genre,
+        args.genre or "UNSET",
         args.force,
         args.plan,
         args.install_skills,
+        dry_run=args.dry_run,
+        gitattributes=args.gitattributes,
     )
-    print(f"GamePlanner bootstrap complete: {len(created)} written, {len(skipped)} skipped")
-    for path in created:
-        print(f"+ {path.relative_to(args.target.resolve())}")
-    if skipped:
-        print("Existing files were not overwritten. Use --force only after reviewing them.")
-    if args.plan is not None:
-        print("Next: ask the agent to run 02-game-foundation-director in INTAKE mode.")
+    print_bootstrap(outcome, args.plan is not None)
     return 0
 
 

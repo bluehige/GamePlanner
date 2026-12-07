@@ -5,7 +5,7 @@
 ## Source
 
 - Plan file: `{{source_plan}}`
-- Plan version (date or file hash): UNSET
+- Plan version (date or file hash): {{source_plan_version}}
 - Intake date: UNSET
 
 ## Coverage map

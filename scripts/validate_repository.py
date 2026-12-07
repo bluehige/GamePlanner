@@ -10,6 +10,14 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
+try:
+    from .gp import use_utf8_output
+except ImportError:
+    _HERE = str(Path(__file__).resolve().parent)
+    if _HERE not in sys.path:
+        sys.path.insert(0, _HERE)
+    from gp import use_utf8_output  # type: ignore[no-redef]
+
 EXPECTED_STAGES = [f"{i:02d}" for i in range(19)] + ["90"]
 REQUIRED_SKILL_HEADINGS = [
     "## 사용 시점",
@@ -190,6 +198,7 @@ def validate_repository(repo_root: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args(argv)
