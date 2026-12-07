@@ -178,19 +178,19 @@
           "source": "https://code.claude.com/docs/en/plugins"
         },
         "measured_guidance": {
-          "value": "미확인. `claude -p` 세션으로는 재지 못했다.",
+          "value": "프로젝트 폴더에서 시작한 세션은 `CLAUDE.md`와, 그 안의 `@AGENTS.md`가 불러온 `AGENTS.md`를 처음부터 안다(도구를 쓰지 않고 `AGENTS.md`의 내용에 답했다). `CLAUDE.md`에서 `@AGENTS.md` 줄을 빼면 `AGENTS.md`를 모르고, `CLAUDE.md`를 지우면 `AGENTS.md`를 직접 읽는다. 상위 폴더에서 시작한 세션은 하위 프로젝트의 안내 파일을 처음에는 모른다. 하위 프로젝트의 파일을 읽은 뒤에는 안내 파일을 읽는 도구 호출 없이도 `AGENTS.md`의 지시를 따랐다.",
           "checked": "2026-12-07",
           "version": "2.1.319",
-          "source": "없음"
+          "source": "실측"
         },
         "measured_entry": {
-          "value": "스킬 목록(CLI 초기화 이벤트)에 GamePlanner 스킬은 `game-planner` 하나만 나온다. 데스크톱 앱의 하위 에이전트에 프로젝트 폴더와 상위 폴더를 각각 작업 폴더로 주고 \"이 게임 버그 고쳐 줘\"를 맡겼을 때, 둘 다 스킬 호출 → 상태 화면(종료 코드 0) → `한 줄 버그 수정` × `standard` 칸 → 단계 문서 `15` 하나 순이었다. 상위 폴더에서는 상태 화면이 아래쪽 프로젝트를 찾았다. `claude -p` 세션으로는 미확인.",
+          "value": "스킬 목록(CLI 초기화 이벤트)에 GamePlanner 스킬은 프로젝트 폴더·상위 폴더 세션 모두 `game-planner` 하나만 나온다. `claude -p`에 \"이 게임 버그 고쳐 줘\"를 다섯 번 줬을 때(프로젝트 폴더 넷, 상위 폴더 하나, 권한을 달리함) 모두 `Skill` 도구로 `game-planner`를 먼저 부르고 이어서 스킬의 상태 화면을 실행하려 했다. 권한 옵션이 없는 실행에서는 그 명령이 거부되어 스킬의 절차대로 `.game-planner/config.json`을 읽었고, 규칙을 준 네 번은 상태 화면이 떴다. 고칠 권한까지 준 세 번(상위 폴더 포함)은 단계 문서 `15` 하나만 읽고 한 줄을 고쳤고, 세션 밖에서 돌린 테스트가 통과했다. 네 번은 `한 줄 버그 수정` × `standard` 칸을 답에 적었고 한 번은 칸 이름 없이 경로만 설명했다. 수정 권한이 없던 두 번 중 한 번은 단계 문서를 읽지 않고 수정을 시도했다(거부됨). 상위 폴더에서는 상태 화면이 아래쪽 프로젝트를 찾았다. 프로젝트의 `gp.py status`는 실행하지 않았다. 데스크톱 앱의 하위 에이전트에 두 폴더를 각각 작업 폴더로 주고 맡겼을 때도 스킬 호출 → 상태 화면 → 같은 칸 → 단계 문서 `15` 순이었다.",
           "checked": "2026-12-07",
           "version": "2.1.319",
           "source": "실측"
         },
         "measured_headless": {
-          "value": "프롬프트를 `--allowedTools` 뒤에 두면 도구 이름으로 읽힌다. 프롬프트는 옵션 앞에 두거나 stdin으로 준다. 필요한 최소 `--allowedTools`는 미확인.",
+          "value": "`claude -p --output-format stream-json --verbose --allowedTools <규칙들> < 요청.txt`를 프로젝트 폴더나 그 상위 폴더에서 실행한다. 프롬프트를 `--allowedTools` 뒤에 두면 도구 이름으로 읽히므로 옵션 앞에 두거나 stdin으로 준다. 권한 옵션이 없으면 스킬 호출과 작업 폴더 안의 읽기만 되고, 상태 화면 실행, 스킬 폴더의 단계 문서 읽기, 테스트 실행, 파일 수정은 거부됐다. 상태 화면과 단계 문서에는 `\"Bash(python *status.py*)\"`와 `\"Read(~/.claude/skills/game-planner/**)\"`가, 고치고 검증하는 데는 `Edit`와 검증 명령마다의 규칙(시험에서는 `\"Bash(python -m unittest *)\"` 등)이 더 필요했다. Windows에서는 모델이 `Bash`와 `PowerShell` 도구를 번갈아 써서 명령 규칙을 두 도구 이름으로 줬다. 상태 화면 명령 뒤에 종료 코드 출력을 이어 붙인 호출(`…; echo \"EXIT=$?\"`)은 매번 거부됐고, 모델이 단독 명령으로 다시 실행해 통과했다. 상위 폴더 세션은 프로젝트 폴더로 옮겨 가며 실행하는 명령이 여러 번 거부된 뒤 끝까지 갔다. 시험한 모델은 `claude-opus-5-5`다.",
           "checked": "2026-12-07",
           "version": "2.1.319",
           "source": "실측"

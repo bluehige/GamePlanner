@@ -11,7 +11,7 @@
 - `00-game-production-router`를 경로표 하나로 재작성: 요청 유형 9행 × 규모 3열(`lite`, `standard`, `full`), 칸마다 읽을 단계·남길 산출물·관문. 요청마다 읽던 문서 7종을 상태 화면 하나와 단계 문서 하나로 줄이고, 하드 게이트는 규모와 무관하게 유지
 - `gp.py status`가 설치 상태 뒤에 프로젝트 상태(단계, 계약, 기획서, 규모, `UNSET` 검증 명령)와 고른 도구, 안내 블록 상태를 표시
 - 도구 대응 자료 `adapters/tools.json` 추가: 도구마다 다른 사실(안내 파일, 스킬 폴더, 헤드리스 명령 등)을 한곳에 두고 `docs/08_TOOL_ADAPTERS.md`를 생성
-- 도구 대응표에 실측 행 추가(`실측:`으로 시작하는 세 행: 세션을 시작할 때 읽은 안내 파일, 진입 스킬의 동작, 헤드리스 실행). Codex 0.167.0, Claude Code 2.1.319, Antigravity 1.5.22에서 2026-12-07에 확인했고, Claude Code의 `claude -p` 세션과 Gemini CLI는 미확인
+- 도구 대응표에 실측 행 추가(`실측:`으로 시작하는 세 행: 세션을 시작할 때 읽은 안내 파일, 진입 스킬의 동작, 헤드리스 실행). Codex 0.167.0, Claude Code 2.1.319(`claude -p` 세션 포함), Antigravity 1.5.22에서 2026-12-07에 확인했고, Gemini CLI는 미확인
 - `scripts/generate.py` 추가: 생성물을 만들고 `--check`로 원본과 어긋났는지 검사
 - 저장소 검증에 진입 스킬 검사와 도구 이름 검사 추가: 스킬 본문과 템플릿에 도구 이름이나 도구 전용 경로가 들어가면 실패(`CLAUDE.md`·`GEMINI.md` 블록 템플릿과 `external/UPSTREAMS.lock.json`에 등록된 저장소 이름은 예외)
 - `bootstrap_project.py --upgrade` 추가: 관리 파일은 설치 원본 그대로일 때만 새 버전으로 바꾸고, `config.json`은 키 단위로 병합하고, 사용자 문서는 쓰지 않음
