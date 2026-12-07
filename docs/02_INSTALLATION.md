@@ -1,25 +1,61 @@
 # 02. 설치
 
-## 전체 설치
+GamePlanner는 두 가지를 깐다.
+
+1. **진입 스킬 `game-planner`**: 도구의 스킬 폴더에 하나만 깐다. 게임 제작 요청이 오면 이 스킬이 상태 화면 → 경로표 → 단계 문서 하나로 이끈다. 이 문서의 앞부분이 이것을 다룬다.
+2. **게임 프로젝트 설치본 `.game-planner/`**: 게임 저장소마다 깐다. [03. 프로젝트 부트스트랩](03_PROJECT_BOOTSTRAP.md)을 따른다.
+
+## 저장소 받기
 
 ```bash
 git clone https://github.com/bluehige/GamePlanner.git
 ```
 
-Agent가 저장소의 `skills/`를 직접 읽을 수 없는 환경에서는 필요한 폴더를 전역 Skill 경로나 프로젝트 `.agents/skills/`에 연결한다.
+## 진입 스킬 설치
 
-## 최소 설치
-
-새 게임의 초기 기획만 진행한다면 다음 스킬부터 시작한다.
-
-```text
-00-game-production-router
-02-game-foundation-director
-03-game-foundation-project-builder
-04-game-prototype-gate
-05-game-design-spec
-17-game-dev-memory
+```bash
+python scripts/install_user.py --agents codex,claude
 ```
+
+- `--agents`에는 쓰는 도구를 쉼표로 적는다. 값과 기본값은 `bootstrap_project.py --agents`와 같다(`python scripts/install_user.py --help`).
+- 고른 도구마다 **사용자 범위 스킬 폴더**에 `game-planner/`를 깐다. 폴더 위치는 `adapters/tools.json`에서 읽고, 도구별 위치는 [08. 도구 대응표](08_TOOL_ADAPTERS.md)의 "사용자 범위 스킬 폴더" 줄에 있다. 여러 도구가 같은 폴더를 쓰면 한 번만 깐다.
+- 사용자 범위에 까는 까닭: 프로젝트 안의 스킬 폴더는 게임 저장소의 상위 폴더에서 시작한 세션에서 늦게 뜨거나 아예 읽히지 않는다. 프로젝트 범위에 깔려면 `--project <게임 폴더>`를 준다(선택).
+- 도구의 설정 파일(스킬을 따로 등록하는 파일 등)은 건드리지 않는다.
+
+### 무엇이 깔리나
+
+`entry/game-planner/` 폴더가 그대로 복사된다.
+
+| 경로 | 내용 |
+|---|---|
+| `SKILL.md` | 진입 스킬 본문. 경로표, 하드 게이트, 단계 대응표가 들어 있다 |
+| `scripts/status.py` | 상태 화면. 작업 폴더와 그 위쪽, 없으면 아래로 3단계까지 `.game-planner/`를 찾아 그 프로젝트의 상태를 보여 준다. 프로젝트 안의 코드는 실행하지 않고, 옆의 `gp.py` 사본으로 설치 기록과 설정 파일만 읽는다 |
+| `scripts/gp.py` | `scripts/gp.py`의 사본. `status.py`가 불러 쓴다 |
+| `stages/NN.md` | 번호 스킬 20개의 본문. 고른 칸의 단계만 읽는다 |
+| `templates/` | GamePlanner 템플릿 사본 |
+| `VERSION` | 원본 버전 |
+| `install.json` | 설치 기록: 원본 버전, 커밋과 작업 트리 상태, 원본 저장소 경로(`source_repo`), 깐 시각, 파일마다의 해시 |
+
+`stages/`, `templates/`, `scripts/gp.py`, `VERSION`, `SKILL.md`의 생성 구간은 `python scripts/generate.py all`이 `skills/`, `templates/`, `scripts/gp.py`, `.codex-plugin/plugin.json`에서 만든다. 생성물이 낡았으면 `install_user.py`는 깔지 않고 먼저 생성기를 돌리라고 알린다.
+
+### 갱신과 현황
+
+- 저장소를 갱신한 뒤 `python scripts/install_user.py --update`를 실행하면 이 스크립트가 깐 사본을 모든 도구의 폴더에서 찾아 갱신한다(`--project`를 주면 그 프로젝트의 프로젝트 범위 폴더에서). 새로 깔지는 않고 `--agents`와 함께 쓰지 않는다. 설치 기록이 없는 `game-planner/`는 건너뛴다.
+- 갱신은 바뀐 파일만 고치고, 원본에서 없어진 파일은 지운다. 바뀐 것이 없으면 아무것도 쓰지 않는다. 같은 `--agents` 값으로 다시 설치해도 결과는 같다.
+- `--dry-run`: 아무것도 쓰지 않고 할 일을 보여 준다.
+- `--status`: 쓰지 않고 모든 도구의 사용자 범위 폴더에 있는 사본과 버전만 보여 준다. 사본의 버전이 서로 다르면 경고한다. 설치 끝에도 같은 현황이 나온다.
+- 게임 프로젝트의 설치본이 진입 스킬보다 낡았으면 `status.py`가 `bootstrap_project.py --upgrade`를 권한다. 반대면 `install_user.py --update`를 권한다.
+
+### 손댄 사본이 있을 때
+
+- 설치 기록과 다른(손댄) 파일이 있으면 그 파일을 알리고 그 사본은 건드리지 않는다. 덮어쓰려면 `--force`를 준다. 원본에서 없어졌는데 손댄 파일은 `--force`에서도 남긴다.
+- `game-planner/` 폴더가 있는데 `install.json`이 없으면(다른 곳에서 깐 스킬) 건드리지 않는다. `--force`면 그 위에 깐다.
+- 설치 기록에 없는 낯선 파일은 그대로 둔다.
+- 종료 코드: 0 성공, 1 거부되거나 실패한 사본이 있음, 2 인자나 도구 자료 오류.
+
+## 번호 스킬을 프로젝트에 복사하기
+
+번호 스킬 20개(`skills/`)를 게임 저장소의 `.agents/skills/`에 복사하려면 부트스트랩의 `--install-skills`를 쓴다([03. 프로젝트 부트스트랩](03_PROJECT_BOOTSTRAP.md)). 진입 스킬을 깔았다면 보통 필요 없다. 진입 스킬의 `stages/`가 같은 본문이다.
 
 ## 외부 스킬
 

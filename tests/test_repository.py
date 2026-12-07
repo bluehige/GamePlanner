@@ -1,7 +1,73 @@
 from pathlib import Path
+import json
+import shutil
+import tempfile
 import unittest
 
-from scripts.validate_repository import EXPECTED_STAGES, validate_repository
+from scripts.tool_adapters import TOOL_DATA_PATH
+from scripts.validate_repository import EXPECTED_STAGES, UPSTREAM_LOCK, validate_repository, validate_tool_names
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class ToolNameTests(unittest.TestCase):
+    """Skills, templates and the entry skill name no single tool (plan item 1-4 ②)."""
+
+    def make_repo(self, files: dict[str, str]) -> Path:
+        root = Path(self._temp.name)
+        (root / TOOL_DATA_PATH).parent.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / TOOL_DATA_PATH, root / TOOL_DATA_PATH)
+        lock = {"upstreams": [
+            {"id": "a", "repository": "someone/sprite-forge-codex-skill", "url": "https://github.com/someone/x"},
+            {"id": "b", "url": "https://github.com/other/claude-helpers.git"},
+        ]}
+        files = {UPSTREAM_LOCK: json.dumps(lock), **files}
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return root
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+
+    def test_tool_name_in_skill_body_fails_with_location(self) -> None:
+        root = self.make_repo({"skills/05-x/SKILL.md": "# X\n\n둘째 줄\nClaude Code에서 실행한다.\n"})
+        errors = validate_tool_names(root)
+        self.assertEqual(1, len(errors), errors)
+        self.assertTrue(errors[0].startswith("skills/05-x/SKILL.md:4: tool-specific name 'Claude Code'"), errors)
+        self.assertIn("adapters/tools.json", errors[0])
+
+    def test_tool_only_path_fails(self) -> None:
+        root = self.make_repo({"skills/05-x/references/a.md": "설정은 `.gemini/settings.json`에 둔다.\n"})
+        errors = validate_tool_names(root)
+        self.assertEqual(["'.gemini/'"], [e.split("name ", 1)[1].split(" ", 1)[0] for e in errors])
+
+    def test_entry_stages_and_templates_are_checked(self) -> None:
+        root = self.make_repo({
+            "entry/game-planner/stages/03.md": "codex exec로 돌린다.\n",
+            "templates/X.template.md": "Antigravity 전용\n",
+            "entry/game-planner/SKILL.md": "agy -p\n",
+        })
+        found = sorted(e.split(":", 1)[0] for e in validate_tool_names(root))
+        self.assertEqual(["entry/game-planner/SKILL.md", "entry/game-planner/stages/03.md", "templates/X.template.md"],
+                         found)
+
+    def test_allowed_text_passes(self) -> None:
+        root = self.make_repo({
+            "skills/10-x/SKILL.md": "`someone/sprite-forge-codex-skill`과 <https://github.com/other/claude-helpers>를 쓴다.\n",
+            "skills/11-x/SKILL.md": "`AGENTS.md`와 `.agents/skills/`를 읽는다. magyar, agyrate.\n",
+            "templates/CLAUDE_BLOCK.template.md": "Claude Code는 `.claude/`를 읽는다.\n",
+            "entry/game-planner/templates/GEMINI_BLOCK.template.md": "Gemini CLI\n",
+            "entry/game-planner/scripts/status.py": "# codex\n",
+            "docs/x.md": "Codex\n",
+            "skills/12-x/image.bin": "",
+        })
+        (root / "skills/12-x/image.bin").write_bytes(b"\xff\xfeCodex")
+        self.assertEqual([], validate_tool_names(root))
+
+    def test_real_repository_passes(self) -> None:
+        self.assertEqual([], validate_tool_names(REPO_ROOT))
 
 
 class RepositoryValidationTests(unittest.TestCase):

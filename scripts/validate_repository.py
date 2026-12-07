@@ -10,13 +10,19 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
+from urllib.parse import urlparse
+
 try:
+    from . import generate
     from .gp import use_utf8_output
+    from .tool_adapters import guidance_block, load_tool_data, tool_ids, tool_terms
 except ImportError:
     _HERE = str(Path(__file__).resolve().parent)
     if _HERE not in sys.path:
         sys.path.insert(0, _HERE)
+    import generate  # type: ignore[no-redef]
     from gp import use_utf8_output  # type: ignore[no-redef]
+    from tool_adapters import guidance_block, load_tool_data, tool_ids, tool_terms  # type: ignore[no-redef]
 
 EXPECTED_STAGES = [f"{i:02d}" for i in range(19)] + ["90"]
 REQUIRED_SKILL_HEADINGS = [
@@ -84,6 +90,142 @@ def validate_local_links(repo_root: Path) -> list[str]:
                 continue
             if not resolved.exists():
                 errors.append(f"{md_path.relative_to(repo_root)}: broken local link: {target}")
+    return errors
+
+
+ENTRY_FRONTMATTER_KEYS = ["name", "description"]
+DESCRIPTION_LIMIT = 1024
+
+
+def frontmatter_keys(text: str) -> list[str] | None:
+    """Top-level keys of the leading --- block in order, or None when there is no closed block."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    keys: list[str] = []
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return keys
+        match = re.match(r"^([A-Za-z0-9_-]+)\s*:", line)
+        if match:
+            keys.append(match.group(1))
+    return None
+
+
+def validate_entry_skill(repo_root: Path) -> list[str]:
+    """Check the entry skill folder (entry/game-planner/) that is installed for every tool."""
+    folder = repo_root / generate.ENTRY_DIR
+    skill_path = repo_root / generate.ENTRY_SKILL
+    where = generate.ENTRY_SKILL
+    if not skill_path.is_file():
+        return [f"missing entry skill: {where}"]
+    errors: list[str] = []
+    text = skill_path.read_text(encoding="utf-8")
+    keys = frontmatter_keys(text)
+    if keys is None:
+        errors.append(f"{where}: missing frontmatter")
+    elif keys != ENTRY_FRONTMATTER_KEYS:
+        errors.append(f"{where}: frontmatter keys must be exactly name and description, found {', '.join(keys)}")
+    meta = parse_frontmatter(text)
+    if meta.get("name") != folder.name:
+        errors.append(f"{where}: name '{meta.get('name', '')}' must match folder name '{folder.name}'")
+    description = meta.get("description", "")
+    if not description:
+        errors.append(f"{where}: missing frontmatter description")
+    elif len(description) > DESCRIPTION_LIMIT:
+        errors.append(f"{where}: description is {len(description)} characters (limit {DESCRIPTION_LIMIT})")
+    for heading in REQUIRED_SKILL_HEADINGS:
+        if heading not in text:
+            errors.append(f"{where}: missing heading '{heading}'")
+    table = text.split("## 단계 대응표", 1)
+    if len(table) < 2:
+        errors.append(f"{where}: missing heading '## 단계 대응표'")
+    else:
+        listed = set(re.findall(r"^\|\s*(\d{2})\s*\|", table[1], flags=re.MULTILINE))
+        missing = [stage for stage in EXPECTED_STAGES if stage not in listed]
+        if missing:
+            errors.append(f"{where}: stage table is missing {', '.join(missing)}")
+    if not (folder / "scripts" / "status.py").is_file():
+        errors.append(f"missing {generate.ENTRY_DIR}/scripts/status.py")
+    try:
+        problems = generate.check(["entry"], repo_root)
+    except ValueError as exc:
+        problems = [str(exc)]
+    for problem in problems:
+        errors.append(f"entry skill generated files: {problem} (run python scripts/generate.py all)")
+    return errors
+
+
+# Folders whose text every tool reads the same way, so they must not name a tool or a tool-only path.
+TOOL_NEUTRAL_DIRS = ["skills", "templates", generate.ENTRY_STAGES, generate.ENTRY_TEMPLATES]
+UPSTREAM_LOCK = "external/UPSTREAMS.lock.json"
+
+
+def upstream_repository_names(repo_root: Path) -> list[str]:
+    """owner/name of every external repository in the upstream lock (from `repository`, else the URL path)."""
+    try:
+        lock = json.loads((repo_root / UPSTREAM_LOCK).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    names: set[str] = set()
+    for item in lock.get("upstreams", []) if isinstance(lock, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        for value in (item.get("repository"), urlparse(str(item.get("url") or "")).path.strip("/")):
+            if isinstance(value, str) and value:
+                names.add(value[:-4] if value.endswith(".git") else value)
+    return sorted(names, key=len, reverse=True)
+
+
+def tool_neutral_files(repo_root: Path, data: dict) -> list[Path]:
+    """Files checked for tool names: skills, templates and the entry skill, minus the per-tool guidance block templates."""
+    block_templates = {block["template"] for block in (guidance_block(data, tool) for tool in tool_ids(data)) if block}
+    skipped = {f"{folder}/{name}" for folder in ("templates", generate.ENTRY_TEMPLATES) for name in block_templates}
+    files = [repo_root / generate.ENTRY_SKILL]
+    for folder in TOOL_NEUTRAL_DIRS:
+        base = repo_root / folder
+        if base.is_dir():
+            files += sorted(path for path in base.rglob("*") if path.is_file() and "__pycache__" not in path.parts)
+    return [path for path in files if path.is_file() and path.relative_to(repo_root).as_posix() not in skipped]
+
+
+def validate_tool_names(repo_root: Path) -> list[str]:
+    """Report tool names and tool-only paths in text that every tool shares (plan item 1-4 ②)."""
+    try:
+        data = load_tool_data(repo_root)
+    except ValueError as exc:
+        return [f"cannot check tool names: {exc}"]
+    terms = sorted({term for names in tool_terms(data).values() for term in names}, key=len, reverse=True)
+    term_pattern = re.compile(
+        r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(term) for term in terms) + r")(?![A-Za-z0-9])", re.IGNORECASE
+    )
+    paths = sorted(data["tool_only_paths"], key=len, reverse=True)
+    masks = [re.compile(re.escape(name), re.IGNORECASE) for name in upstream_repository_names(repo_root)]
+    path_pattern = re.compile("|".join(re.escape(path) for path in paths), re.IGNORECASE) if paths else None
+
+    def blank(match: re.Match[str]) -> str:
+        return " " * len(match.group(0))
+
+    errors: list[str] = []
+    for path in tool_neutral_files(repo_root, data):
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        for number, line in enumerate(text.splitlines(), start=1):
+            for mask in masks:
+                line = mask.sub(blank, line)
+            hits: list[str] = []
+            if path_pattern is not None:
+                hits += [match.group(0) for match in path_pattern.finditer(line)]
+                line = path_pattern.sub(blank, line)
+            hits += [match.group(0) for match in term_pattern.finditer(line)]
+            for hit in dict.fromkeys(hits):
+                errors.append(
+                    f"{rel}:{number}: tool-specific name '{hit}' in text every tool shares; keep skills and "
+                    "templates tool-neutral and put per-tool facts in adapters/tools.json or docs/"
+                )
     return errors
 
 
@@ -193,6 +335,8 @@ def validate_repository(repo_root: Path) -> list[str]:
     for schema_path in sorted((repo_root / "schemas").glob("*.json")):
         load_json(schema_path, errors)
 
+    errors.extend(validate_entry_skill(repo_root))
+    errors.extend(validate_tool_names(repo_root))
     errors.extend(validate_local_links(repo_root))
     return errors
 

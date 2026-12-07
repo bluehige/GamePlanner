@@ -24,9 +24,11 @@ DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 def copy_inputs(target: Path) -> None:
     """Copy only what the generator reads and writes into a temporary repository."""
-    for rel in (TOOL_DATA_PATH, generate.TOOL_ADAPTERS_DOC):
+    for rel in (TOOL_DATA_PATH, generate.TOOL_ADAPTERS_DOC, ".codex-plugin/plugin.json", generate.GP_SOURCE):
         (target / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / rel, target / rel)
+    for rel in ("skills", "templates", generate.ENTRY_DIR):
+        shutil.copytree(REPO_ROOT / rel, target / rel, ignore=shutil.ignore_patterns("__pycache__"))
 
 
 def run_quiet(argv: list[str]) -> int:
