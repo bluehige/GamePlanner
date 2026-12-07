@@ -187,3 +187,27 @@ def fact_data(data: dict[str, Any], tool_id: str, fact_id: str) -> Any:
 def tool_terms(data: dict[str, Any]) -> dict[str, list[str]]:
     """Tool id -> names used to spot tool-specific wording."""
     return {tool_id: list(data["tools"][tool_id]["terms"]) for tool_id in tool_ids(data)}
+
+
+DEFAULT_AGENTS = "codex"
+
+
+def parse_agents(value: str | None, data: dict[str, Any]) -> list[str]:
+    """Turn a comma-separated --agents value into tool ids in their declared order.
+
+    None means the default. Anything else must name at least one known tool;
+    otherwise ValueError lists the valid ids so callers can show a usage error.
+    """
+    known = tool_ids(data)
+    text = DEFAULT_AGENTS if value is None else value
+    chosen = [part.strip().lower() for part in text.split(",") if part.strip()]
+    unknown = [part for part in chosen if part not in known]
+    if unknown or not chosen:
+        named = ", ".join(unknown) if unknown else "(none given)"
+        raise ValueError(f"unknown agent(s): {named}; choose from {', '.join(known)}")
+    return [tool_id for tool_id in known if tool_id in chosen]
+
+
+def guidance_block(data: dict[str, Any], tool_id: str) -> dict[str, str] | None:
+    """The guidance block bootstrap writes for a tool ({"file", "template"}), or None."""
+    return data["tools"][tool_id]["guidance_block"]
