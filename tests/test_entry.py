@@ -398,6 +398,49 @@ class StatusScriptTests(unittest.TestCase):
             code, out = run_status(root, script=script)
             self.assertEqual(4, code, out)
 
+    def test_last_line_states_the_exit_code(self) -> None:
+        """Whoever reads the output learns the exit code without running a second command."""
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            empty = base / "empty"
+            empty.mkdir()
+            one = base / "one"
+            self.project(one / "game")
+            several = base / "several"
+            self.project(several / "a")
+            self.project(several / "b")
+            skill = base / "skill copy"
+            shutil.copytree(ENTRY, skill, ignore=shutil.ignore_patterns("__pycache__"))
+            (skill / "scripts" / "gp.py").write_text("raise RuntimeError('broken copy')\n", encoding="utf-8")
+            broken = skill / "scripts" / "status.py"
+            cases: list[tuple[int, Path, tuple[str, ...], Path]] = [
+                (0, one, (), STATUS),
+                (0, one / "game", (), STATUS),
+                (2, several, (), STATUS),
+                (3, empty, (), STATUS),
+                (3, one, ("--root", str(empty)), STATUS),
+                (4, one, (), broken),
+            ]
+            for expected, cwd, args, script in cases:
+                with self.subTest(expected=expected, cwd=cwd.name, args=args):
+                    done = subprocess.run([sys.executable, str(script), *args], cwd=cwd, capture_output=True, env=ENV)
+                    lines = done.stdout.decode("utf-8").splitlines()
+                    self.assertEqual(expected, done.returncode, lines)
+                    self.assertEqual(f"Exit code: {expected}", lines[-1], lines)
+                    self.assertEqual(1, sum(line.startswith("Exit code:") for line in lines), lines)
+                    self.assertEqual(b"", done.stderr)
+
+    def test_usage_errors_and_help_print_no_exit_code_line(self) -> None:
+        """argparse exits are not a status result, so they must not look like one."""
+        with tempfile.TemporaryDirectory() as temp:
+            code, out = run_status(Path(temp), "--depth", "-1")
+            self.assertEqual(2, code, out)
+            self.assertIn("usage:", out)
+            self.assertNotIn("Exit code:", out)
+            code, out = run_status(Path(temp), "--help")
+            self.assertEqual(0, code, out)
+            self.assertNotIn("Exit code:", out)
+
 
 if __name__ == "__main__":
     unittest.main()

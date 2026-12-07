@@ -19,6 +19,9 @@ Exit codes:
   3  no project found
   4  this skill copy is broken (gp.py missing or failing to load), or an unexpected error (a bug)
 
+The last line of the output states the exit code ("Exit code: N"), so whoever reads the output
+needs no second command to learn it. argparse exits (--help, a usage error) print no such line.
+
 Standard library only.
 """
 
@@ -42,6 +45,7 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".godot", "
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
 VERSION_LIMIT = 64
+EXIT_LINE = "Exit code: {code}"
 _LINK_TAGS = {getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)} - {0}
 
 
@@ -202,7 +206,8 @@ def version_advice(root: Path, gp: ModuleType) -> list[str]:
     return []
 
 
-def main(argv: list[str] | None = None) -> int:
+def show_screen(argv: list[str] | None = None) -> int:
+    """Print the status screen (or why there is none) and return the exit code."""
     use_utf8_output()
     parser = argparse.ArgumentParser(description="Find the GamePlanner project and show its status screen.")
     parser.add_argument("--root", type=Path, default=None, help="project folder (the one that holds .game-planner/)")
@@ -258,6 +263,17 @@ def main(argv: list[str] | None = None) -> int:
     for line in advice:
         print(line)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Show the screen, then state the exit code on the last line of the output.
+
+    An agent tool that runs one command at a time and reads its output learns the result without
+    chaining a second command after this one. argparse exits pass through without the line.
+    """
+    code = show_screen(argv)
+    print(EXIT_LINE.format(code=code))
+    return code
 
 
 if __name__ == "__main__":

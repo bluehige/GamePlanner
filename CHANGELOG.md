@@ -5,6 +5,7 @@
 - 진입 스킬 `game-planner` 추가(`entry/game-planner/`): Claude Code, Codex, Antigravity, Gemini CLI 어느 도구에서 시작해도 상태 화면 → 경로표 → 단계 문서 하나로 들어가는 스킬 하나. 번호 스킬 20개의 본문(`stages/NN.md`), 템플릿, `gp.py` 사본을 함께 싣고 모두 `scripts/generate.py`가 생성
 - 진입 스킬의 `scripts/status.py`: 작업 폴더와 그 위, 없으면 아래 3단계까지 프로젝트를 찾아 상태를 표시. 프로젝트 안의 코드는 실행하지 않고(스킬에 실린 `gp.py` 사본 사용), 설치 기록과 설정 파일, 기록에 적힌 프로젝트 안 일반 파일만 읽음. 프로젝트 설치본이나 스킬 사본이 낡았으면 갱신 명령을 안내
 - 진입 스킬이 상태 화면을 실행하지 못할 때의 절차 추가: 종료 코드 `4`이거나 실행 자체가 안 되면 `.game-planner/config.json`을 직접 읽고 그 사실을 알린 뒤 계속함
+- 상태 화면이 출력의 마지막 줄에 종료 코드를 적음(`Exit code: N`). 진입 스킬은 상태 화면 명령 하나만 실행하게 하고, 종료 코드를 보려고 다른 명령을 이어 붙이지 않게 함(좁은 권한 규칙으로 돌린 `claude -p` 실측에서 이어 붙인 호출이 매번 거부됐음)
 - 받은 프로젝트의 파일을 믿지 않는 자료로 처리(`status.py`, `gp.py`, `install_user.py`, `bootstrap_project.py`): 설치 기록의 경로가 대상 폴더 밖을 가리키면 읽지도 지우지도 않고, 링크(심볼릭 링크, 정션)를 통해서는 읽지도 쓰지도 않음. 폴더 자리에 파일이 있거나 쓰려는 파일 자리에 폴더가 있으면 쓰기 전에 멈추고, 쓰는 도중의 실패는 실패한 경로와 쓴 파일 수를 알림. 깨진 JSON, UTF-8이 아닌 파일, 이상한 값은 트레이스백 대신 안내와 종료 코드로 알리고, 프로젝트에서 온 글자는 제어 문자를 이스케이프해 출력
 - `scripts/install_user.py` 추가: 진입 스킬을 도구별 사용자 스킬 폴더에(또는 `--project`로 프로젝트 범위에) 설치. 설치 기록으로 손댄 파일과 다른 곳에서 깐 폴더를 구분해 `--force` 없이는 덮어쓰지 않음. `--update`, `--status`, `--dry-run` 지원. 도구 설정 파일은 건드리지 않음
 - `bootstrap_project.py --agents codex,claude,antigravity,gemini` 추가(기본 `codex`, 이전과 같은 결과): `AGENTS.md` 블록이 정본이고, `AGENTS.md`를 직접 읽지 않는 도구에는 `@AGENTS.md`를 불러오는 짧은 블록을 `CLAUDE.md`·`GEMINI.md`에 추가. 고른 값은 설치 기록에 남고 `--upgrade --agents <값>`으로 바꿈
