@@ -55,6 +55,12 @@ python scripts/bootstrap_project.py ../MyGame \
 
 `--dry-run`을 붙이면 쓰일 파일과 백업될 파일만 보여 주고 아무것도 쓰지 않는다. `--upgrade`와 함께 쓸 수 있다.
 
+읽거나 합치거나 쓰거나 백업할 경로(대상 폴더 아래)의 어느 부분이 링크(심볼릭 링크, 정션)이거나, 블록을 합칠 기존 파일(`AGENTS.md` 같은 안내 파일, `.gitattributes`)이 UTF-8 텍스트가 아니면 아무것도 쓰지 않고 멈춘다. 걸린 경로를 모두 보여 주고, 링크는 일반 파일·폴더로 바꾸고 파일은 UTF-8로 저장하라고 안내한다. 한 도구의 안내 파일(`CLAUDE.md` 등)이면 그 도구를 `--agents`에서 빼도 된다. `--force`, `--dry-run`, `--upgrade`에서도 같다.
+
+폴더여야 할 자리에 파일이 있거나 쓰려는 파일 자리에 폴더가 있을 때도 걸린 경로를 보여 주고 아무것도 쓰지 않은 채 멈춘다. 쓰는 도중에 실패하면(디스크가 가득 참, 쓰기 권한 없음) 실패한 경로와 그때까지 쓴 파일 수를 알리고 종료 코드 2로 끝난다. 설치 기록은 마지막에 쓰므로 그 실행은 기록에 남지 않는다. 원인을 없앤 뒤 같은 명령을 다시 실행한다.
+
+종료 코드: 0 완료, 2 인자 오류이거나 실행을 거부함(출력이 `GamePlanner bootstrap FAILED` 또는 `GamePlanner upgrade FAILED`로 시작한다).
+
 초기화 후 가장 먼저 `docs/foundation/GAME_CONTRACT.md`를 완성하고 `02-game-foundation-director`의 완료 게이트를 통과한다.
 
 ## 도구 고르기 (`--agents`)
@@ -171,7 +177,7 @@ python .game-planner/tools/gp.py wiki-lint .game-wiki
 python .game-planner/tools/gp.py status
 ```
 
-`gp.py status`는 설치 기록(버전, 출처 커밋, 설치 시각, 기획서 해시)을 보여 주고, 기록과 해시가 다른 관리 파일(손으로 고친 파일)과 없어진 관리 파일을 가리킨다. 기록된 도구(`- Agents: codex, claude`)와 기록에 든 안내 블록마다 기록과 같은지(`- Guidance blocks: AGENTS.md matches the record; CLAUDE.md matches the record`)도 한 줄씩 보여 준다. `--root`를 주지 않으면 현재 폴더에서 위로 올라가며 `.game-planner/`가 있는 폴더를 찾는다. 설치 기록이 없으면 종료 코드 1과 함께 `--upgrade`를 안내한다.
+`gp.py status`는 설치 기록(버전, 출처 커밋, 설치 시각, 기획서 해시)을 보여 주고, 기록과 해시가 다른 관리 파일(손으로 고친 파일)과 없어진 관리 파일을 가리킨다. 기록된 도구(`- Agents: codex, claude`)와 기록에 든 안내 블록마다 기록과 같은지(`- Guidance blocks: AGENTS.md matches the record; CLAUDE.md matches the record`)도 한 줄씩 보여 준다. `--root`를 주지 않으면 현재 폴더에서 위로 올라가며 `.game-planner/`가 있는 폴더를 찾는다. 설치 기록이 없으면 종료 코드 1과 함께 `--upgrade`를 안내한다. 기록의 경로가 프로젝트 밖을 가리키거나 링크를 지나거나 일반 파일이 아니면 읽지 않고 `Record entries not read` 아래에 이유와 함께 보인다.
 
 ## 줄바꿈
 

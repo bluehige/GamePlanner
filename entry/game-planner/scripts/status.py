@@ -7,13 +7,17 @@ The project is the folder that holds .game-planner/. Without --root it is looked
 current folder and its parents, then up to --depth levels below the current folder.
 
 The status screen comes from the gp.py next to this file (a copy made by the generator), loaded
-in this process. Nothing from the project is run: only its JSON files and file hashes are read.
+in this process. Nothing from the project is run. The project's .game-planner/install.json and
+config.json are read, and the hashes of the regular files the record names inside the project.
+Paths that point outside the project, links (symbolic links, junctions) and files that are not
+regular files are not read; the screen lists them. Text from the project is shown with control
+characters escaped.
 
 Exit codes:
   0  status shown (problems in the project are reported on screen)
   2  several projects found below the current folder; they are listed, pass --root
   3  no project found
-  4  the status could not be read because this skill copy is broken (gp.py missing or failing)
+  4  this skill copy is broken (gp.py missing or failing to load), or an unexpected error (a bug)
 
 Standard library only.
 """
@@ -22,11 +26,11 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import json
 import os
 import re
 import stat
 import sys
+import unicodedata
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -37,6 +41,8 @@ MAX_FOLDERS = 20000
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".godot", "Library", "build", "dist", "target"}
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
+VERSION_LIMIT = 64
+_LINK_TAGS = {getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)} - {0}
 
 
 def use_utf8_output() -> None:
@@ -47,6 +53,23 @@ def use_utf8_output() -> None:
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None and (stream.encoding or "").replace("-", "").lower() != "utf8":
             reconfigure(encoding="utf-8")
+
+
+def shown(value: Any) -> str:
+    """A path or text for one output line, with control characters escaped (as gp.safe_text does).
+
+    Kept here because folders are listed before gp.py is loaded.
+    """
+    return "".join(
+        ascii(char)[1:-1] if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Co", "Zl", "Zp"} else char
+        for char in str(value)
+    )
+
+
+def python_command() -> str:
+    """The running interpreter's name for printed commands (python, python3, ...)."""
+    name = Path(sys.executable or "").name
+    return (name[:-4] if name.lower().endswith(".exe") else name) or "python"
 
 
 def load_gp() -> ModuleType:
@@ -62,18 +85,26 @@ def load_gp() -> ModuleType:
 
 
 def is_project(folder: Path) -> bool:
-    return (folder / MARKER).is_dir()
+    """True when folder holds .game-planner/. A linked .game-planner counts (the screen reports it) but is not followed."""
+    try:
+        info = os.lstat(folder / MARKER)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
 
 
 def _is_link(entry: os.DirEntry) -> bool:
-    """Symbolic links and Windows junctions are not followed."""
+    """Symbolic links and Windows junctions are not followed (the same test as gp.is_link).
+
+    Other reparse points, such as cloud sync placeholders, are ordinary folders.
+    """
     if entry.is_symlink():
         return True
     try:
-        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+        info = os.lstat(entry.path)
     except OSError:
         return True
-    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
 
 
 def find_below(start: Path, depth: int) -> tuple[list[Path], bool]:
@@ -103,41 +134,71 @@ def find_below(start: Path, depth: int) -> tuple[list[Path], bool]:
     return sorted(found, key=lambda p: str(p).lower()), False
 
 
-def read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def read_json(gp: ModuleType, root: Path, relative: str) -> Any:
+    """A JSON file below root through gp's checked reader (no links, size limit); None when unusable."""
+    data, problem = gp.read_inside(root, relative, gp.JSON_LIMIT)
+    if data is None or problem:
         return None
+    return gp.parse_json(data)[0]
 
 
 def version_tuple(value: Any) -> tuple[int, ...] | None:
-    parts = re.findall(r"\d+", value.split("+", 1)[0].split("-", 1)[0]) if isinstance(value, str) else []
-    return tuple(int(part) for part in parts) if parts else None
+    """(0, 3, 0) for "0.3.0". None for anything that is not a short version text."""
+    if not isinstance(value, str) or len(value) > VERSION_LIMIT:
+        return None
+    parts = re.findall(r"\d+", value.split("+", 1)[0].split("-", 1)[0])
+    if not parts or any(len(part) > 9 for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
 
 
-def version_advice(root: Path) -> list[str]:
-    project_raw = next((data["game_planner_version"] for rel in ("install.json", "config.json")
-                        for data in [read_json(root / MARKER / rel)]
-                        if isinstance(data, dict) and data.get("game_planner_version")), None)
+def is_local_absolute(path: str) -> bool:
+    """True for "C:\\..." or "C:/..." on Windows, and for "/..." (not "//...") elsewhere."""
+    if os.name == "nt":
+        return re.match(r"[A-Za-z]:[\\/]", path) is not None
+    return path.startswith("/") and not path.startswith("//")
+
+
+def source_repo(gp: ModuleType) -> str:
+    """The GamePlanner repository named in this skill copy's install.json, when it is a local folder."""
+    record = read_json(gp, SKILL_DIR, "install.json")
+    repo = record.get("source_repo") if isinstance(record, dict) else None
+    # A copy inside a received project may name any path. Only plain local absolute paths are
+    # checked on disk: a drive path (C:\...) on Windows, a path starting with a single / elsewhere.
+    # Network paths (\\server, //server, /\server) and device paths (\\?\, \??\) are never touched.
+    if not isinstance(repo, str) or gp.safe_text(repo, 1000) != repo or not is_local_absolute(repo):
+        return "<GamePlanner repository>"
     try:
-        skill_raw = (SKILL_DIR / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError:
-        skill_raw = None
+        if Path(repo, "scripts", "install_user.py").is_file():
+            return repo
+    except (OSError, ValueError):
+        pass
+    return "<GamePlanner repository>"
+
+
+def version_advice(root: Path, gp: ModuleType) -> list[str]:
+    project_raw = None
+    for relative in (f"{MARKER}/install.json", f"{MARKER}/config.json"):
+        data = read_json(gp, root, relative)
+        if isinstance(data, dict) and data.get("game_planner_version"):
+            project_raw = data["game_planner_version"]
+            break
+    version_data, _ = gp.read_inside(SKILL_DIR, "VERSION", 1024)
+    skill_raw = version_data.decode("utf-8", "replace").strip() if version_data is not None else None
     project, skill = version_tuple(project_raw), version_tuple(skill_raw)
     if project is None or skill is None:
         return []
     width = max(len(project), len(skill))
     project, skill = project + (0,) * (width - len(project)), skill + (0,) * (width - len(skill))
-    record = read_json(SKILL_DIR / "install.json")
-    repo = record.get("source_repo") if isinstance(record, dict) else None
-    if not (isinstance(repo, str) and Path(repo, "scripts", "install_user.py").is_file()):
-        repo = "<GamePlanner repository>"
+    repo = source_repo(gp)
+    python = python_command()
     if project < skill:
-        return [f"Upgrade suggested: the project's GamePlanner files are {project_raw}, this skill is {skill_raw}. "
-                f"Run: python {Path(repo, 'scripts', 'bootstrap_project.py')} \"{root}\" --upgrade"]
+        return [f"Upgrade suggested: the project's GamePlanner files are {shown(project_raw)}, "
+                f"this skill is {shown(skill_raw)}. "
+                f"Run: {python} {shown(Path(repo, 'scripts', 'bootstrap_project.py'))} \"{shown(root)}\" --upgrade"]
     if skill < project:
-        return [f"This skill ({skill_raw}) is older than the project's GamePlanner files ({project_raw}). "
-                f"Update it: python {Path(repo, 'scripts', 'install_user.py')} --update"]
+        return [f"This skill ({shown(skill_raw)}) is older than the project's GamePlanner files ({shown(project_raw)}). "
+                f"Update it: {python} {shown(Path(repo, 'scripts', 'install_user.py'))} --update"]
     return []
 
 
@@ -155,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.root is not None:
         root: Path | None = args.root.expanduser().resolve()
         if not is_project(root):
-            print(f"No GamePlanner project at {root} (no {MARKER}/ folder).")
+            print(f"No GamePlanner project at {shown(root)} (no {MARKER}/ folder).")
             print("Next: pass the folder that holds .game-planner/, or install GamePlanner there first.")
             return 3
     else:
@@ -165,27 +226,36 @@ def main(argv: list[str] | None = None) -> int:
             if stopped:
                 print(f"Search stopped after {MAX_FOLDERS} folders; results may be incomplete.")
             if len(projects) > 1:
-                print(f"Several GamePlanner projects below {cwd}:")
+                print(f"Several GamePlanner projects below {shown(cwd)}:")
                 for project in projects:
-                    print(f"- {project}")
+                    print(f"- {shown(project)}")
                 print("Ask which one is meant, then run again with --root <project>.")
                 return 2
             if not projects:
-                print(f"No GamePlanner project (.game-planner/) at or above {cwd}, "
+                print(f"No GamePlanner project (.game-planner/) at or above {shown(cwd)}, "
                       f"or up to {args.depth} levels below it.")
                 print("Next: for a new game, install GamePlanner into the game folder first "
                       "(see the install section of this skill); for an existing one, run again with --root <project>.")
                 return 3
             root = projects[0]
 
-    print(f"GamePlanner project: {root}")
+    print(f"GamePlanner project: {shown(root)}")
+    update = f"{python_command()} <GamePlanner repository>/scripts/install_user.py --update"
     try:
-        load_gp().show_status(root)
+        gp = load_gp()
     except Exception as exc:  # a broken skill copy must not look like a project problem
-        print(f"Cannot show the status: {HERE / 'gp.py'} failed ({type(exc).__name__}: {exc}). "
-              "Update this skill: python <GamePlanner repository>/scripts/install_user.py --update")
+        print(f"Cannot show the status: {shown(HERE / 'gp.py')} failed to load "
+              f"({type(exc).__name__}: {shown(exc)[:300]}). Update this skill: {update}")
         return 4
-    for line in version_advice(root):
+    try:
+        gp.show_status(root)
+        advice = version_advice(root, gp)
+    except Exception as exc:  # project data is checked before use, so this is a bug
+        print(f"Cannot show the status: unexpected error ({type(exc).__name__}: {shown(exc)[:300]}). "
+              f"The project's {MARKER}/*.json files may be damaged; look at them, "
+              f"or update this skill in case the error is fixed: {update}")
+        return 4
+    for line in advice:
         print(line)
     return 0
 

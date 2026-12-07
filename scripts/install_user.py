@@ -10,13 +10,21 @@ Skill folders come from adapters/tools.json (facts skills_user and skills_projec
 a folder get one copy. Every copy gets install.json with the source version, commit and file hashes,
 so a later run can tell files edited by hand (left alone unless --force) from files it may replace.
 
-Exit codes: 0 success, 1 a copy was refused or failed, 2 bad arguments or bad tool data.
+A copy's install.json is data that may come from someone else (a project-scope copy travels with
+the game repository). Its paths must be plain relative paths inside the copy; nothing outside the
+copy is read or removed because of it, and nothing is written through a link (symbolic link or
+junction) at or below the copy (below the project with --project).
+
+Exit codes: 0 success; 1 a copy was refused or failed, there was no installed copy to update, or the
+generated entry files are out of date; 2 bad arguments or bad tool data.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,7 +34,21 @@ from typing import Any
 try:
     from . import generate
     from .bootstrap_project import source_info
-    from .gp import HASH_METHOD, content_hash, use_utf8_output
+    from .gp import (
+        FILE_LIMIT,
+        HASH_METHOD,
+        JSON_LIMIT,
+        content_hash,
+        first_link,
+        is_link,
+        parse_json,
+        python_command,
+        read_inside,
+        record_path_problem,
+        resolve_inside,
+        safe_text,
+        use_utf8_output,
+    )
     from .tool_adapters import fact_data, load_tool_data, parse_agents, tool_ids
 except ImportError:
     sys.dont_write_bytecode = True
@@ -35,7 +57,21 @@ except ImportError:
         sys.path.insert(0, _HERE)
     import generate  # type: ignore[no-redef]
     from bootstrap_project import source_info  # type: ignore[no-redef]
-    from gp import HASH_METHOD, content_hash, use_utf8_output  # type: ignore[no-redef]
+    from gp import (  # type: ignore[no-redef]
+        FILE_LIMIT,
+        HASH_METHOD,
+        JSON_LIMIT,
+        content_hash,
+        first_link,
+        is_link,
+        parse_json,
+        python_command,
+        read_inside,
+        record_path_problem,
+        resolve_inside,
+        safe_text,
+        use_utf8_output,
+    )
     from tool_adapters import fact_data, load_tool_data, parse_agents, tool_ids  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -87,7 +123,9 @@ def destinations(data: dict[str, Any], tools: list[str], home: Path, project: Pa
     found: dict[str, Destination] = {}
     for tool in tools:
         folder = skill_folder(data, tool, home, project)
-        key = str(folder.resolve()).lower() if sys.platform == "win32" else str(folder.resolve())
+        # Folders inside a project are not resolved: a link there may point anywhere, even to a network path.
+        where = os.path.abspath(folder) if project is not None else str(folder.resolve())
+        key = where.lower() if sys.platform == "win32" else where
         if key in found:
             found[key].tools.append(tool)
         else:
@@ -107,47 +145,136 @@ def source_files(repo_root: Path) -> dict[str, bytes]:
     return files
 
 
-def read_record(copy: Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Return (record, problem). The record is ours only when it names this skill and lists file hashes."""
-    path = copy / RECORD_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None, f"{copy} exists but has no {RECORD_FILE}; it was not installed by install_user.py"
-    except (OSError, ValueError) as exc:
-        return None, f"cannot read {path}: {exc}"
+def read_record(copy: Path) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """Return (record, problem, names this skill).
+
+    The record is usable only when it names this skill and every entry of its file list is a plain
+    relative path inside the copy with a hash text. A record that names this skill but has other
+    entries is refused (the third value is still True), so --update reports it instead of skipping it.
+    """
+    path_text = safe_text(str(copy / RECORD_FILE), 1000)
+    data, problem = read_inside(copy, RECORD_FILE, JSON_LIMIT)
+    if data is None and problem is None:
+        return None, f"{safe_text(str(copy), 1000)} exists but has no {RECORD_FILE}; it was not installed by install_user.py", False
+    if problem is None:
+        data, problem = parse_json(data)
+    if problem:
+        return None, f"cannot read {path_text}: {problem}", False
     if not isinstance(data, dict) or data.get("skill") != SKILL_NAME or not isinstance(data.get("files"), dict):
-        return None, f"{path} is not a GamePlanner entry skill record"
-    return data, None
+        return None, f"{path_text} is not a GamePlanner entry skill record", False
+    bad = []
+    for rel, value in data["files"].items():
+        reason = record_path_problem(rel) or (None if isinstance(value, str) else "the recorded hash is not text")
+        if reason:
+            bad.append(f"{safe_text(rel)} ({reason})")
+    if bad:
+        listed = "; ".join(bad[:5]) + (f"; and {len(bad) - 5} more" if len(bad) > 5 else "")
+        return None, (
+            f"{path_text} was not written by install_user.py: its file list has entries that are not plain "
+            f"paths inside the copy: {listed}. --force installs over the copy and never reads or removes those entries"
+        ), True
+    return data, None, True
 
 
-def file_hash(path: Path) -> str | None:
+def hash_inside(copy: Path, rel: str) -> tuple[str | None, str | None]:
+    """(hash, None), (None, None) when missing, or (None, why the file cannot be used)."""
+    data, problem = read_inside(copy, rel, FILE_LIMIT)
+    return (None if data is None else content_hash(data)), problem
+
+
+def link_problem(copy: Path, project: Path | None, relatives: list[str]) -> str | None:
+    """Why the copy cannot be used without going through a link, or None.
+
+    Checked: the folders from the project down to the copy (with --project) or the copy folder
+    itself (user scope; the folders above it are the user's choice), and every path below the copy.
+    """
+    linked: list[str] = []
+    errors: list[str] = []
+    if project is not None:
+        try:
+            inner = copy.relative_to(project).as_posix()
+        except ValueError:
+            inner = ""
+        link, error = first_link(project, inner) if inner else (None, None)
+        if link is not None:
+            linked.append(str(project.joinpath(*link.split("/"))))
+        if error:
+            errors.append(error)
+    elif is_link(copy):
+        linked.append(str(copy))
+    if not linked and os.path.isdir(copy):
+        for rel in relatives:
+            link, error = first_link(copy, rel)
+            if link is not None and str(copy.joinpath(*link.split("/"))) not in linked:
+                linked.append(str(copy.joinpath(*link.split("/"))))
+            if error:
+                errors.append(error)
+    if linked:
+        return (
+            f"{', '.join(safe_text(item, 1000) for item in linked)} is a link (symbolic link or junction). "
+            "Nothing was changed; install_user.py does not write through links, even with --force. "
+            "Replace the link with a plain folder or file, or install somewhere else."
+        )
+    if errors:
+        return f"{safe_text(errors[0], 1000)}. Nothing was changed."
+    return None
+
+
+def is_kept_file(copy: Path, rel: str, kept: list[str]) -> bool:
+    """True when rel below the copy is the same file as one of the kept (source) files.
+
+    On a file system that ignores case, or through a short 8.3 name or a hard link, a record entry
+    such as "skill.md" can name SKILL.md itself; removing it would remove a source file. The test is
+    file identity (device and inode); where the file system reports no inode, names are compared
+    ignoring case. A path that cannot be checked counts as kept, so it is never removed.
+    """
+    target, problem = resolve_inside(copy, rel)
+    if target is None:
+        return True
     try:
-        return content_hash(path.read_bytes())
-    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return None
-    except PermissionError:
-        if path.is_dir():
-            return None
-        raise
+        info = os.lstat(target)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not info.st_ino:
+        return rel.casefold() in {name.casefold() for name in kept}
+    for name in kept:
+        if name == rel:
+            continue
+        try:
+            if os.path.samestat(info, os.lstat(copy.joinpath(*name.split("/")))):
+                return True
+        except OSError:
+            continue
+    return False
 
 
-def make_plan(copy: Path, files: dict[str, bytes], force: bool) -> Plan:
+def make_plan(copy: Path, files: dict[str, bytes], force: bool, project: Path | None = None) -> Plan:
     plan = Plan()
-    if copy.exists() and not copy.is_dir():
-        plan.refused = f"{copy} exists and is not a folder"
+    plan.refused = link_problem(copy, project, [*files, RECORD_FILE])
+    if plan.refused:
         return plan
-    if not copy.exists():
+    if os.path.lexists(copy) and not copy.is_dir():
+        plan.refused = f"{safe_text(str(copy), 1000)} exists and is not a folder"
+        return plan
+    if not os.path.lexists(copy):
         plan.fresh = True
         plan.write = sorted(files)
         return plan
-    record, problem = read_record(copy)
+    record, problem, _ = read_record(copy)
     recorded: dict[str, str] = (record or {}).get("files") or {}
     if record is None and not force:
         plan.refused = f"{problem}. Nothing was changed; use --force to install over it."
         return plan
+    plan.refused = link_problem(copy, None, sorted(recorded))
+    if plan.refused:
+        return plan
     for rel, data in sorted(files.items()):
-        actual = file_hash(copy / rel)
+        actual, problem = hash_inside(copy, rel)
+        if problem:
+            plan.refused = f"cannot use {safe_text(rel)} in the copy: {problem}. Nothing was changed."
+            return plan
         wanted = content_hash(data)
         if actual == wanted:
             continue
@@ -155,11 +282,11 @@ def make_plan(copy: Path, files: dict[str, bytes], force: bool) -> Plan:
             plan.edited.append(rel)
         plan.write.append(rel)
     for rel, expected in sorted(recorded.items()):
-        if rel in files:
-            continue
-        actual = file_hash(copy / rel)
+        if rel in files or is_kept_file(copy, rel, [*files, RECORD_FILE]):
+            continue  # a source file, possibly under another spelling of its name: never removed
+        actual, problem = hash_inside(copy, rel)
         if actual is None:
-            continue
+            continue  # missing, or not a regular file: never removed
         if actual == expected:
             plan.remove.append(rel)
         else:
@@ -167,8 +294,8 @@ def make_plan(copy: Path, files: dict[str, bytes], force: bool) -> Plan:
             plan.keep_removed.append(rel)
     if plan.edited and not force and record is not None:
         plan.refused = (
-            f"{copy} has files edited by hand: {', '.join(sorted(plan.edited))}. "
-            "Nothing was changed; use --force to overwrite them."
+            f"{safe_text(str(copy), 1000)} has files edited by hand: "
+            f"{safe_text(', '.join(sorted(plan.edited)), 2000)}. Nothing was changed; use --force to overwrite them."
         )
     return plan
 
@@ -195,25 +322,38 @@ def same_record(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
 
 
 def apply(copy: Path, plan: Plan, files: dict[str, bytes], record: dict[str, Any]) -> bool:
-    """Write the plan. Return True when anything on disk changed."""
-    old_record, _ = read_record(copy) if copy.is_dir() else (None, None)
+    """Write the plan. Return True when anything on disk changed.
+
+    plan.remove is cut down to the files actually removed.
+    """
+    old_record = read_record(copy)[0] if copy.is_dir() else None
     changed = False
     for rel in plan.write:
-        target = copy / rel
+        target = copy.joinpath(*rel.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(files[rel])
         changed = True
-    for rel in plan.remove:
-        target = copy / rel
+    candidates, plan.remove = plan.remove, []
+    for rel in candidates:
+        # Checked again right before removing: a regular file below the copy, reached without links.
+        # After the writes, so a source file just written under another spelling is recognised too.
+        target, problem = resolve_inside(copy, rel)
+        if target is None or is_kept_file(copy, rel, [*files, RECORD_FILE]):
+            continue
+        try:
+            if not stat.S_ISREG(os.lstat(target).st_mode):
+                continue
+        except OSError:
+            continue
         target.unlink()
+        plan.remove.append(rel)
         changed = True
-        parent = target.parent
-        while parent != copy:
+        parts = rel.split("/")
+        for depth in range(len(parts) - 1, 0, -1):  # empty folders inside the copy only
             try:
-                parent.rmdir()
+                copy.joinpath(*parts[:depth]).rmdir()
             except OSError:
                 break
-            parent = parent.parent
     if changed or not same_record(old_record, record):
         with open(copy / RECORD_FILE, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
@@ -221,13 +361,20 @@ def apply(copy: Path, plan: Plan, files: dict[str, bytes], record: dict[str, Any
     return changed
 
 
-def installed_version(copy: Path) -> str:
-    if not copy.exists():
-        return "not installed"
-    record, _ = read_record(copy)
+def installed_version(copy: Path, project: Path | None = None) -> tuple[str, str | None]:
+    """(text to show, version) of a copy; version is None when there is no usable record."""
+    problem = link_problem(copy, project, [])
+    if problem is not None:
+        if "is a link" in problem:
+            return "a link (symbolic link or junction) on the way; not read", None
+        return f"not read: {problem.removesuffix(' Nothing was changed.').rstrip('.')}", None
+    if not os.path.lexists(copy):
+        return "not installed", None
+    record, _, ours = read_record(copy)
     if record is None:
-        return "present, no install record"
-    return str(record.get("game_planner_version") or "unknown version")
+        return ("present, install record not usable" if ours else "present, no install record"), None
+    version = safe_text(record.get("game_planner_version") or "unknown version")
+    return version, version
 
 
 def show_copies(data: dict[str, Any], home: Path, project: Path | None, source_version: str) -> bool:
@@ -235,21 +382,21 @@ def show_copies(data: dict[str, Any], home: Path, project: Path | None, source_v
 
     Return True when installed copies disagree on the version.
     """
-    groups = [("User-scope copies", destinations(data, tool_ids(data), home, None))]
+    groups = [("User-scope copies", destinations(data, tool_ids(data), home, None), None)]
     if project is not None:
-        groups.append(("Project-scope copies", destinations(data, tool_ids(data), home, project)))
+        groups.append(("Project-scope copies", destinations(data, tool_ids(data), home, project), project))
     versions: set[str] = set()
-    for title, found in groups:
+    for title, found, base in groups:
         print(f"{title} (source version {source_version}):")
         for destination in found:
-            version = installed_version(destination.copy)
-            if destination.copy.is_dir() and version not in ("present, no install record",):
+            text, version = installed_version(destination.copy, base)
+            if version is not None:
                 versions.add(version)
-            print(f"- {destination.copy} ({', '.join(destination.tools)}): {version}")
+            print(f"- {safe_text(str(destination.copy), 1000)} ({', '.join(destination.tools)}): {text}")
     if len(versions) > 1:
         print(f"Warning: installed copies have different versions ({', '.join(sorted(versions))}). "
-              "Run: python scripts/install_user.py --update"
-              + (f" --project \"{project}\"" if project is not None else ""))
+              f"Run: {python_command()} scripts/install_user.py --update"
+              + (f" --project \"{safe_text(str(project), 1000)}\"" if project is not None else ""))
         return True
     return False
 
@@ -297,15 +444,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.update:
         installed: list[Destination] = []
         for destination in targets:
-            if not destination.copy.exists():
+            # A linked copy, or a record that names this skill but cannot be used, is refused below.
+            linked = link_problem(destination.copy, project, [RECORD_FILE]) is not None
+            if not linked and not os.path.lexists(destination.copy):
                 continue
-            if read_record(destination.copy)[0] is None:
-                print(f"Skipping {destination.copy} ({', '.join(destination.tools)}): "
+            if not linked and not read_record(destination.copy)[2]:
+                print(f"Skipping {safe_text(str(destination.copy), 1000)} ({', '.join(destination.tools)}): "
                       f"no {RECORD_FILE} from install_user.py")
                 continue
             installed.append(destination)
         if not installed:
-            print("No installed copies to update. Install first: python scripts/install_user.py --agents <tools>")
+            print(f"No installed copies to update. Install first: {python_command()} scripts/install_user.py "
+                  "--agents <tools>")
             return 1
         targets = installed
 
@@ -317,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         print("The entry skill files are out of date; nothing was installed:")
         for problem in problems:
             print(f"- {problem}")
-        print("Run: python scripts/generate.py all")
+        print(f"Run: {python_command()} scripts/generate.py all")
         return 1
 
     files = source_files(repo_root)
@@ -326,8 +476,8 @@ def main(argv: list[str] | None = None) -> int:
     prefix = "[dry run] " if args.dry_run else ""
     for destination in targets:
         copy = destination.copy
-        label = f"{copy} ({', '.join(destination.tools)})"
-        plan = make_plan(copy, files, args.force)
+        label = f"{safe_text(str(copy), 1000)} ({', '.join(destination.tools)})"
+        plan = make_plan(copy, files, args.force, project)
         if plan.refused:
             print(f"{prefix}REFUSED {label}: {plan.refused}")
             failed = True
@@ -349,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             changed = apply(copy, plan, files, record)
         except OSError as error:
-            print(f"FAILED {label}: {error}")
+            print(f"FAILED {label}: {safe_text(str(error), 1000)}")
             failed = True
             continue
         if plan.fresh:

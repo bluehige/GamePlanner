@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Bootstrap GamePlanner contracts, project skill, tools, and LLM Wiki in a game repository."""
+"""Bootstrap GamePlanner contracts, project skill, tools, and LLM Wiki in a game repository.
+
+The target may be a repository received from someone else. Its files, links and install record are
+data: a run reads and writes only below the target, never through a link (symbolic link or junction),
+and stops before writing anything when a path it would read, merge, write or back up is a link or an
+existing file it must merge is not UTF-8 text. Exit codes: 0 done, 2 bad arguments or the run was
+refused (the message starts with "GamePlanner bootstrap FAILED" or "GamePlanner upgrade FAILED").
+"""
 
 from __future__ import annotations
 
@@ -7,8 +14,10 @@ import argparse
 import difflib
 import fnmatch
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -21,13 +30,19 @@ try:
         AGENTS_BLOCK_END,
         AGENTS_BLOCK_START,
         CONFIG_FILE,
+        FILE_LIMIT,
         HASH_METHOD,
         INSTALL_RECORD,
         INSTALL_RECORD_VERSION,
+        clean_install_record,
         content_hash,
         extract_block,
         file_hash,
+        first_link,
+        read_config,
+        read_inside,
         read_install_record,
+        safe_text,
         use_utf8_output,
     )
     from .tool_adapters import guidance_block, load_tool_data, parse_agents, tool_ids
@@ -40,13 +55,19 @@ except ImportError:
         AGENTS_BLOCK_END,
         AGENTS_BLOCK_START,
         CONFIG_FILE,
+        FILE_LIMIT,
         HASH_METHOD,
         INSTALL_RECORD,
         INSTALL_RECORD_VERSION,
+        clean_install_record,
         content_hash,
         extract_block,
         file_hash,
+        first_link,
+        read_config,
+        read_inside,
         read_install_record,
+        safe_text,
         use_utf8_output,
     )
     from tool_adapters import guidance_block, load_tool_data, parse_agents, tool_ids  # type: ignore[no-redef]
@@ -92,8 +113,21 @@ USER_FILES_NOTE = (
 )
 
 
-class UpgradeError(Exception):
+class BootstrapError(Exception):
+    """The run was refused before anything was written; the message says why."""
+
+
+class UpgradeError(BootstrapError):
     """The target cannot be upgraded; the message says why."""
+
+
+def record_problem_text(problems: list[tuple[str, str]], limit: int = 10) -> str:
+    """The install record entries GamePlanner cannot use, one per line (already safe to print)."""
+    lines = [f"{INSTALL_RECORD} has entries that GamePlanner did not write and does not use:"]
+    lines += [f"- {label}: {reason}" for label, reason in problems[:limit]]
+    if len(problems) > limit:
+        lines.append(f"... and {len(problems) - limit} more")
+    return "\n".join(lines)
 
 
 # Reading GamePlanner release files ------------------------------------------------
@@ -416,7 +450,8 @@ def merge_config(old: dict[str, Any], fresh: dict[str, Any]) -> tuple[dict[str, 
         if merged.get(key) != fresh[key]:
             merged[key] = fresh[key]
             changed.append(key)
-    if old.get("schema_version") in GP_CONFIG_SCHEMA_VERSIONS and old.get("schema_version") != fresh["schema_version"]:
+    old_schema = old.get("schema_version")
+    if isinstance(old_schema, str) and old_schema in GP_CONFIG_SCHEMA_VERSIONS and old_schema != fresh["schema_version"]:
         merged["schema_version"] = fresh["schema_version"]
         changed.append("schema_version")
     for key, value in fresh.items():
@@ -435,13 +470,6 @@ def merge_config(old: dict[str, Any], fresh: dict[str, Any]) -> tuple[dict[str, 
 
 
 # Planning and applying writes -------------------------------------------------------
-
-
-def read_keep_newlines(path: Path) -> str | None:
-    if not path.is_file():
-        return None
-    with path.open(encoding="utf-8", newline="") as handle:
-        return handle.read()
 
 
 def merge_block(existing: str | None, block: str, start: str, end: str, replace: bool) -> tuple[str | None, str]:
@@ -478,34 +506,105 @@ class Change:
 
 
 class Changes:
-    """Writes planned for one run. Nothing touches the disk until apply()."""
+    """Reads and writes of one run below the target. Nothing touches the disk until apply().
+
+    Every path the run reads, merges, writes or backs up goes through guard(): a path with a link
+    (symbolic link or junction) in any part below the target is remembered, and so is an existing
+    file whose content cannot be used. apply() refuses the whole run when there are any.
+    """
 
     def __init__(self, target: Path) -> None:
         self.target = target
         self.items: list[Change] = []
         self.skipped: list[str] = []
+        self.links: list[str] = []
+        self.unusable: dict[str, str] = {}
+
+    def path(self, relative: str) -> Path:
+        return self.target.joinpath(*relative.split("/"))
+
+    def guard(self, relative: str) -> bool:
+        """True when no part of relative below the target is a link. Links found are remembered."""
+        link, error = first_link(self.target, relative)
+        if link is not None:
+            if link not in self.links:
+                self.links.append(link)
+            return False
+        if error:
+            self.unusable.setdefault(relative, error)
+            return False
+        return True
+
+    def exists(self, relative: str) -> bool:
+        return self.guard(relative) and os.path.lexists(self.path(relative))
+
+    def is_file(self, relative: str) -> bool:
+        if not self.guard(relative):
+            return False
+        try:
+            return stat.S_ISREG(os.lstat(self.path(relative)).st_mode)
+        except OSError:
+            return False
+
+    def read_bytes(self, relative: str, strict: bool = True) -> bytes | None:
+        """The bytes of an existing regular file, or None. With strict, a file that cannot be read stops the run."""
+        if not self.guard(relative):
+            return None
+        data, problem = read_inside(self.target, relative, FILE_LIMIT)
+        if problem and strict:
+            self.unusable.setdefault(relative, problem)
+        return data
+
+    def read_text(self, relative: str, strict: bool = True) -> str | None:
+        """UTF-8 text with its own line endings, or None. With strict, other text stops the run."""
+        data = self.read_bytes(relative, strict)
+        if data is None:
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            if strict:
+                self.unusable.setdefault(relative, "not UTF-8 text")
+            return None
+
+    def hash(self, relative: str, strict: bool = True) -> str | None:
+        data = self.read_bytes(relative, strict)
+        return None if data is None else content_hash(data)
+
+    def check_writable(self, relative: str) -> bool:
+        """True when relative may be written: no link on the way, and it is missing or a regular file.
+
+        Whether it exists is returned through self.exists(); a folder or other non-file in its place
+        is remembered as unusable, so the run is refused before anything is written.
+        """
+        if not self.exists(relative):
+            return False
+        if not self.is_file(relative):
+            self.unusable.setdefault(relative, "exists but is not a regular file (a folder or something else)")
+        return True
 
     def put(self, relative: str, text: str, note: str = "") -> None:
-        existed = (self.target / relative).exists()
+        existed = self.check_writable(relative)
         self.items.append(Change(relative, text.encode("utf-8"), note, existed=existed))
 
     def write(self, relative: str, text: str, overwrite: bool) -> bool:
-        if (self.target / relative).exists() and not overwrite:
+        if self.exists(relative) and not overwrite:
             self.skipped.append(relative)
             return False
         self.put(relative, text)
         return True
 
     def copy(self, relative: str, source: Path, overwrite: bool) -> bool:
-        if (self.target / relative).exists() and not overwrite:
+        existed = self.exists(relative)
+        if existed and not overwrite:
             self.skipped.append(relative)
             return False
-        existed = (self.target / relative).exists()
+        self.check_writable(relative)
         self.items.append(Change(relative, source.read_bytes(), copy_from=source, existed=existed))
         return True
 
     def block(self, relative: str, block: str, start: str, end: str, replace: bool) -> str:
-        text, action = merge_block(read_keep_newlines(self.target / relative), block, start, end, replace)
+        text, action = merge_block(self.read_text(relative), block, start, end, replace)
         if text is None:
             self.skipped.append(relative)
         else:
@@ -519,31 +618,79 @@ class Changes:
         """Existing files whose bytes the planned writes would change."""
         result = []
         for item in self.items:
-            path = self.target / item.relative
-            if path.is_file() and path.read_bytes() != item.data:
+            current = self.read_bytes(item.relative)
+            if current is not None and current != item.data:
                 result.append(item.relative)
         return result
 
-    def apply(self, dry_run: bool, backup: bool) -> tuple[Path | None, list[str]]:
+    def refusal(self) -> str | None:
+        """Why the run must not write anything, or None."""
+        if not self.links and not self.unusable:
+            return None
+        lines = []
+        if self.links:
+            lines.append("these paths in the target are links (symbolic links or junctions), "
+                         "and GamePlanner does not read or write through links:")
+            lines += [f"- {safe_text(link, 600)}" for link in sorted(self.links)]
+        if self.unusable:
+            lines.append("these existing paths in the target cannot be used:")
+            lines += [f"- {safe_text(relative, 600)}: {reason}" for relative, reason in sorted(self.unusable.items())]
+        lines.append("Nothing was changed.")
+        if self.links:
+            lines.append("Replace each link with a plain file or folder (copy what it points to), then run again.")
+        if self.unusable:
+            lines.append("Save each file as UTF-8 text, and move away a file that stands where a folder must be "
+                         "(or a folder where a file must be), then run again.")
+        lines.append("A guidance file of one tool (such as CLAUDE.md or GEMINI.md) can instead be left alone by "
+                     "leaving that tool out of --agents, and .gitattributes by running without --gitattributes.")
+        return "\n".join(lines)
+
+    def apply(self, dry_run: bool, backup: bool, error: type[BootstrapError] = BootstrapError
+              ) -> tuple[Path | None, list[str]]:
         backed_up = self.to_back_up() if backup else []
         backup_dir = next_backup_dir(self.target) if backed_up else None
+        if backup_dir is not None:
+            backup_relative = backup_dir.relative_to(self.target).as_posix()
+            self.guard(f"{BACKUP_ROOT}/.gitignore")
+            for relative in backed_up:
+                self.guard(f"{backup_relative}/{relative}")
+        refusal = self.refusal()
+        if refusal:
+            raise error(refusal)
         if dry_run:
             return backup_dir, backed_up
-        if backup_dir is not None:
-            for relative in backed_up:
-                destination = backup_dir / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(self.target / relative, destination)
-            ignore = self.target / BACKUP_ROOT / ".gitignore"
-            if not ignore.exists():
-                ignore.write_bytes(b"# Local backups made by GamePlanner bootstrap; not for commits.\n*\n")
-        for item in self.items:
-            path = self.target / item.relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if item.copy_from is not None:
-                shutil.copy2(item.copy_from, path)
-            else:
-                path.write_bytes(item.data)
+        current = self.target
+        written = 0
+        try:
+            self.target.mkdir(parents=True, exist_ok=True)
+            if backup_dir is not None:
+                for relative in backed_up:
+                    destination = backup_dir.joinpath(*relative.split("/"))
+                    current = destination
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(self.path(relative), destination)
+                ignore = self.path(f"{BACKUP_ROOT}/.gitignore")
+                if not os.path.lexists(ignore):
+                    current = ignore
+                    ignore.write_bytes(b"# Local backups made by GamePlanner bootstrap; not for commits.\n*\n")
+            for item in self.items:
+                path = self.path(item.relative)
+                current = path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if item.copy_from is not None:
+                    shutil.copy2(item.copy_from, path)
+                else:
+                    path.write_bytes(item.data)
+                written += 1
+        except OSError as exc:  # a full disk, a denied write, or a path changed during the run
+            backup_text = (f" Backups of the files it would change are in {safe_text(str(backup_dir), 1000)}."
+                           if backup_dir is not None and os.path.isdir(backup_dir) else "")
+            raise error(
+                f"writing {safe_text(str(current), 1000)} failed: {safe_text(exc.strerror or str(exc))}. "
+                f"{written} of {len(self.items)} files were written before the run stopped; "
+                f"{INSTALL_RECORD} is written last, so it does not describe this run.{backup_text} "
+                "Fix the cause (free space, permissions), then run the same command again."
+            ) from None
         return backup_dir, backed_up
 
 
@@ -551,7 +698,7 @@ def next_backup_dir(target: Path) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     candidate = target / BACKUP_ROOT / stamp
     counter = 2
-    while candidate.exists():
+    while os.path.lexists(candidate):
         candidate = target / BACKUP_ROOT / f"{stamp}-{counter}"
         counter += 1
     return candidate
@@ -590,10 +737,9 @@ class Outcome:
     previous_agents: list[str] | None = None
 
 
-def finish(outcome: Outcome, changes: Changes, backup: bool) -> Outcome:
-    if not outcome.dry_run:
-        changes.target.mkdir(parents=True, exist_ok=True)
-    outcome.backup_dir, outcome.backed_up = changes.apply(outcome.dry_run, backup)
+def finish(outcome: Outcome, changes: Changes, backup: bool, error: type[BootstrapError] = BootstrapError) -> Outcome:
+    """Write the planned changes (or, with dry_run, only check them). Raise `error` when the run is refused."""
+    outcome.backup_dir, outcome.backed_up = changes.apply(outcome.dry_run, backup, error)
     outcome.changes = list(changes.items)
     # Absolute paths below the resolved target, as bootstrap() has always returned them.
     outcome.created = [changes.target / item.relative for item in changes.items]
@@ -620,14 +766,26 @@ def run_bootstrap(
     agents: str | list[str] | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> Outcome:
-    """Install GamePlanner into target. `agents` raises ValueError when it names an unknown tool."""
+    """Install GamePlanner into target. `agents` raises ValueError when it names an unknown tool.
+
+    Raises BootstrapError, before writing anything, when the run would go through a link or must
+    merge a file that is not UTF-8 text.
+    """
     target = target.resolve()
     outcome = Outcome(target=target, dry_run=dry_run)
     changes = Changes(target)
     tool_data = load_tool_data(repo_root)
     chosen = resolve_agents(agents, tool_data)
-    config_existed = (target / CONFIG_FILE).is_file()
+    changes.guard(INSTALL_RECORD)
+    config_existed = changes.is_file(CONFIG_FILE)
     old_record, record_error = read_install_record(target)
+    if old_record is not None:
+        old_record, problems = clean_install_record(old_record)
+        if problems:
+            listed = "; ".join(f"{label} ({reason})" for label, reason in problems[:5])
+            more = f"; and {len(problems) - 5} more" if len(problems) > 5 else ""
+            old_record = None
+            record_error = f"{INSTALL_RECORD} has entries that GamePlanner did not write: {listed}{more}"
     if record_error:
         outcome.notices.append(f"{record_error}; the install record was left as it is")
     # A plain re-run keeps the tools an earlier install chose and adds the ones chosen now.
@@ -702,7 +860,7 @@ def run_bootstrap(
             "this project has no install record; run --upgrade to compare its files with the original "
             "release and create one"
         )
-    return finish(outcome, changes, backup=force)
+    return finish(outcome, changes, backup=force, error=BootstrapError)
 
 
 def bootstrap_record(
@@ -737,12 +895,12 @@ def bootstrap_record(
 
     managed = {}
     for relative, text in install.managed.items():
-        value = entry(relative, content_hash(text), "managed", file_hash(target / relative))
+        value = entry(relative, content_hash(text), "managed", changes.hash(relative))
         if value is not None:
             managed[relative] = value
     blocks = {}
     for relative, block in guidance:
-        current_block = extract_block(read_keep_newlines(target / relative) or "")
+        current_block = extract_block(changes.read_text(relative) or "")
         value = entry(
             relative, content_hash(block), "blocks",
             content_hash(current_block) if current_block is not None else None,
@@ -751,12 +909,12 @@ def bootstrap_record(
             blocks[relative] = value
     wiki_schema = {}
     if install.wiki_schema is not None:
-        value = entry(WIKI_SCHEMA, content_hash(install.wiki_schema), "wiki_schema", file_hash(target / WIKI_SCHEMA))
+        value = entry(WIKI_SCHEMA, content_hash(install.wiki_schema), "wiki_schema", changes.hash(WIKI_SCHEMA))
         if value is not None:
             wiki_schema[WIKI_SCHEMA] = value
     documents = dict(old.get("document_templates") or {})
     for relative, (name, _) in install.documents.items():
-        if changes.planned(relative) or relative not in documents and file_hash(target / relative) == content_hash(
+        if changes.planned(relative) or relative not in documents and changes.hash(relative, strict=False) == content_hash(
             install.documents[relative][1]
         ):
             documents[relative] = {"template": name, "sha256": content_hash(install.templates[name])}
@@ -833,17 +991,32 @@ def run_upgrade(
     """
     target = target.resolve()
     outcome = Outcome(target=target, dry_run=dry_run)
-    try:
-        config = json.loads((target / CONFIG_FILE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise UpgradeError(f"{target / CONFIG_FILE} does not exist; run the bootstrap without --upgrade first") from None
-    except (OSError, ValueError) as exc:
-        raise UpgradeError(f"cannot read {CONFIG_FILE}: {exc}") from None
+    changes = Changes(target)
+    changes.guard(CONFIG_FILE)
+    changes.guard(INSTALL_RECORD)
+    refusal = changes.refusal()
+    if refusal:
+        raise UpgradeError(refusal)
+    config, problem, found = read_config(target)
+    if not found:
+        raise UpgradeError(
+            f"{safe_text(str(target / CONFIG_FILE), 1000)} does not exist; run the bootstrap without --upgrade first"
+        )
+    if problem:
+        raise UpgradeError(f"cannot read {CONFIG_FILE}: {problem}")
     if not isinstance(config, dict):
         raise UpgradeError(f"{CONFIG_FILE} must contain a JSON object")
     old_record, record_error = read_install_record(target)
     if record_error:
         raise UpgradeError(record_error)
+    if old_record is not None:
+        old_record, problems = clean_install_record(old_record)
+        if problems:
+            raise UpgradeError(
+                record_problem_text(problems) + "\nNothing was changed. Fix those entries in the record, or delete "
+                f"{INSTALL_RECORD} and run --upgrade again: without a record the files are compared with an "
+                "earlier GamePlanner release (files that differ are kept) and a new record is written."
+            )
     slug = config.get("project_slug")
     if not isinstance(slug, str) or not valid_slug(slug):
         raise UpgradeError(f"{CONFIG_FILE} has no valid project_slug")
@@ -856,14 +1029,19 @@ def run_upgrade(
     outcome.agents = chosen
     outcome.previous_agents = recorded
 
+    def text(key: str, default: str) -> str:
+        value = config.get(key)
+        return value if isinstance(value, str) and value else default
+
     state = config.get("state") if isinstance(config.get("state"), dict) else {}
     source_plan = state.get("source_plan") if isinstance(state.get("source_plan"), str) else None
     platforms = config.get("platforms") if isinstance(config.get("platforms"), list) else []
-    game_title = str(config.get("game_title") or slug)
-    engine = str(config.get("engine") or "UNSET")
-    genre = str(config.get("genre") or "UNSET")
+    platforms = [item for item in platforms if isinstance(item, str)]
+    game_title = text("game_title", slug)
+    engine = text("engine", "UNSET")
+    genre = text("genre", "UNSET")
     install_skills = config.get("skills_installed") is True
-    with_plan_intake = bool(source_plan) or (target / "docs/foundation/PLAN_INTAKE.md").is_file()
+    with_plan_intake = bool(source_plan) or changes.is_file("docs/foundation/PLAN_INTAKE.md")
     replacements = replacements_for(slug, game_title, engine, platforms, genre, source_plan)
     new = build_install_set(GamePlannerSource(repo_root), replacements, slug, install_skills, with_plan_intake)
 
@@ -872,9 +1050,9 @@ def run_upgrade(
     baseline: InstallSet | None = None
     if old_record is not None:
         judged_by = "install record"
-        original_managed = dict(old_record.get("managed") or {})
-        original_blocks = dict(old_record.get("blocks") or {})
-        original_schema = dict(old_record.get("wiki_schema") or {})
+        original_managed = dict(old_record["managed"])
+        original_blocks = dict(old_record["blocks"])
+        original_schema = dict(old_record["wiki_schema"])
         original_templates = {
             relative: entry.get("sha256")
             for relative, entry in (old_record.get("document_templates") or {}).items()
@@ -903,7 +1081,6 @@ def run_upgrade(
                 "existing GamePlanner files that differ from this version were kept"
             )
 
-    changes = Changes(target)
     record_managed: dict[str, str] = {}
 
     def judge(relative: str, new_text: str, original: str | None, current: str | None, label: str = "") -> str | None:
@@ -921,22 +1098,22 @@ def run_upgrade(
         outcome.kept.append((name, reason))
         return original
 
-    for relative, text in new.managed.items():
-        current = file_hash(target / relative)
-        value = judge(relative, text, original_managed.get(relative), current)
+    for relative, managed_text in new.managed.items():
+        current = changes.hash(relative)
+        value = judge(relative, managed_text, original_managed.get(relative), current)
         if current is None:
-            changes.put(relative, text, note="created")
-        elif current != content_hash(text) and value == content_hash(text):
-            changes.put(relative, text, note="updated")
+            changes.put(relative, managed_text, note="created")
+        elif current != content_hash(managed_text) and value == content_hash(managed_text):
+            changes.put(relative, managed_text, note="updated")
         if value is not None:
             record_managed[relative] = value
     for relative in sorted(set(original_managed) - set(new.managed)):
-        if (target / relative).exists():
+        if changes.exists(relative):
             outcome.notices.append(f"{relative} is no longer shipped by GamePlanner; it was left in place")
 
     record_schema: dict[str, str] = {}
     if new.wiki_schema is not None:
-        current = file_hash(target / WIKI_SCHEMA)
+        current = changes.hash(WIKI_SCHEMA)
         original = original_schema.get(WIKI_SCHEMA)
         value = judge(WIKI_SCHEMA, new.wiki_schema, original, current)
         new_hash = content_hash(new.wiki_schema)
@@ -955,7 +1132,7 @@ def run_upgrade(
     guidance, problems = guidance_targets(new, tool_data, chosen)
     outcome.notices.extend(problems)
     for relative, block in guidance:
-        existing = read_keep_newlines(target / relative)
+        existing = changes.read_text(relative)
         current_block = extract_block(existing) if existing is not None else None
         new_hash = content_hash(block)
         if current_block is None:
@@ -973,11 +1150,15 @@ def run_upgrade(
     # Blocks of tools that left --agents stay where they are; GamePlanner just stops managing them.
     owners = block_owners(tool_data)
     for relative in sorted(set(original_blocks) - {relative for relative, _ in guidance}):
-        if extract_block(read_keep_newlines(target / relative) or "") is None:
+        if extract_block(changes.read_text(relative, strict=False) or "") is None:
             continue
-        tools = ", ".join(owners.get(relative, [])) or "no chosen tool"
+        tools = ", ".join(owners.get(relative, []))
+        if tools:
+            reason = f"({tools} not in --agents)"
+        else:
+            reason = "(no GamePlanner tool writes its guidance there any more)"
         outcome.notices.append(
-            f"{relative} keeps its GamePlanner block, but it is no longer managed ({tools} not in --agents); "
+            f"{relative} keeps its GamePlanner block, but it is no longer managed {reason}; "
             "it was left in place, edit or remove it by hand"
         )
 
@@ -993,7 +1174,7 @@ def run_upgrade(
     record_documents: dict[str, dict[str, str]] = {}
     unknown_templates = False
     for relative, (name, _) in new.documents.items():
-        if not (target / relative).is_file():
+        if not changes.is_file(relative):
             outcome.missing_documents.append(relative)
             continue
         new_template = content_hash(new.templates[name])
@@ -1002,10 +1183,10 @@ def run_upgrade(
             unknown_templates = True
         elif old_template != new_template:
             old_text = None
-            copy_path = target / ".game-planner/templates" / name
-            if file_hash(copy_path) == old_template:
-                old_text = copy_path.read_text(encoding="utf-8")
-            elif baseline is not None:
+            copy_relative = f".game-planner/templates/{name}"
+            if changes.hash(copy_relative, strict=False) == old_template:
+                old_text = changes.read_text(copy_relative, strict=False)
+            if old_text is None and baseline is not None:
                 old_text = baseline.templates.get(name)
             outcome.manual.append((relative, f".game-planner/templates/{name}", added_line_count(old_text, new.templates[name])))
         record_documents[relative] = {"template": name, "sha256": new_template}
@@ -1039,7 +1220,7 @@ def run_upgrade(
 
     old_version = (old_record or {}).get("game_planner_version") or f"{config.get('game_planner_version', 'unknown')} (config)"
     outcome.summary = f"{old_version} -> {record['game_planner_version']}, judged by {judged_by}"
-    return finish(outcome, changes, backup=True)
+    return finish(outcome, changes, backup=True, error=UpgradeError)
 
 
 # Command line -----------------------------------------------------------------------
@@ -1077,7 +1258,7 @@ def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
     print(f"GamePlanner bootstrap {title}: {len(outcome.created)} {verb}, {len(outcome.skipped)} skipped")
     print(agents_line(outcome))
     for item in outcome.changes:
-        print(f"+ {item.relative}")
+        print(f"+ {safe_text(item.relative, 600)}")
     print_backup(outcome)
     if outcome.skipped:
         print(
@@ -1085,7 +1266,7 @@ def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
             "documents, or --force only after reviewing them (it overwrites filled-in documents)."
         )
     for notice in outcome.notices:
-        print(f"Note: {notice}")
+        print(f"Note: {safe_text(notice, 2000)}")
     if plan_given:
         print("Next: ask the agent to run 02-game-foundation-director in INTAKE mode.")
     if outcome.dry_run:
@@ -1094,7 +1275,7 @@ def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
 
 def print_upgrade(outcome: Outcome) -> None:
     title = "GamePlanner upgrade dry run" if outcome.dry_run else "GamePlanner upgrade"
-    print(f"{title}: {outcome.summary}")
+    print(f"{title}: {safe_text(outcome.summary, 600)}")
     print(agents_line(outcome))
     print_backup(outcome)
     for item in outcome.changes:
@@ -1120,7 +1301,7 @@ def print_upgrade(outcome: Outcome) -> None:
             print(f"- {relative}")
     print(USER_FILES_NOTE)
     for notice in outcome.notices:
-        print(f"Note: {notice}")
+        print(f"Note: {safe_text(notice, 2000)}")
     if outcome.dry_run:
         print("Dry run: nothing was written.")
 
@@ -1210,20 +1391,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--agents: {exc}")
         return 2
     title = args.title or args.slug.replace("-", " ").title()
-    outcome = run_bootstrap(
-        args.target,
-        args.slug,
-        title,
-        args.engine or "UNSET",
-        args.platform,
-        args.genre or "UNSET",
-        args.force,
-        args.plan,
-        args.install_skills,
-        dry_run=args.dry_run,
-        gitattributes=args.gitattributes,
-        agents=agents,
-    )
+    try:
+        outcome = run_bootstrap(
+            args.target,
+            args.slug,
+            title,
+            args.engine or "UNSET",
+            args.platform,
+            args.genre or "UNSET",
+            args.force,
+            args.plan,
+            args.install_skills,
+            dry_run=args.dry_run,
+            gitattributes=args.gitattributes,
+            agents=agents,
+        )
+    except BootstrapError as exc:
+        print(f"GamePlanner bootstrap FAILED: {exc}")
+        return 2
     print_bootstrap(outcome, args.plan is not None)
     return 0
 

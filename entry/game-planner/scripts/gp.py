@@ -10,7 +10,9 @@ import io
 import json
 import os
 import re
+import stat
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,236 @@ INSTALL_RECORD_VERSION = 1
 HASH_METHOD = "sha256 of the UTF-8 bytes after turning CRLF and CR into LF"
 AGENTS_BLOCK_START = "<!-- game-planner:start -->"
 AGENTS_BLOCK_END = "<!-- game-planner:end -->"
+
+
+# Untrusted project data ----------------------------------------------------------
+#
+# A game repository or a skill copy may come from someone else. Its JSON files, file names and
+# links are data: they must not make these tools read, write or delete outside the folder, stop
+# with a traceback, or send terminal control characters to the screen.
+
+JSON_LIMIT = 2 * 1024 * 1024     # config.json and install.json
+FILE_LIMIT = 8 * 1024 * 1024     # other managed files and guidance files
+LIST_LIMIT = 50                  # lines per list on the status screen
+RECORD_PATH_LIMIT = 512
+LINK_PROBLEM = "a link (symbolic link or junction); not read"
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
+    | {f"{name}{digit}" for name in ("COM", "LPT") for digit in "123456789¹²³"}
+)
+_LINK_TAGS = frozenset(
+    tag for tag in (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)) if tag
+)
+
+
+def _escape(char: str) -> str:
+    code = ord(char)
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    if code < 0x10000:
+        return f"\\u{code:04x}"
+    return f"\\U{code:08x}"
+
+
+def safe_text(value: Any, limit: int = 200) -> str:
+    """One output line for a value that came from a project, a record or the file system.
+
+    Text that is not a string is shown as JSON. Control, format, private-use and separator
+    characters (ESC, BEL, line breaks, direction overrides) are written as escapes, and text
+    longer than `limit` characters is cut with a note.
+    """
+    if not isinstance(value, str):
+        try:
+            value = json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            value = f"<{type(value).__name__} that cannot be shown>"
+    cut = len(value) - limit if len(value) > limit else 0
+    text = "".join(
+        _escape(char) if unicodedata.category(char) in _UNSAFE_CATEGORIES else char for char in value[:limit]
+    )
+    return f"{text}... ({cut} more characters)" if cut else text
+
+
+def record_path_problem(relative: Any) -> str | None:
+    """Why a path from a record or a skill copy cannot be used, or None when it can.
+
+    Only the string is checked; the file system is not touched. Allowed: a relative path whose
+    parts are separated by '/', with no empty, '.' or '..' part, no backslash or colon, no control
+    characters, no part ending in a dot or space, and no Windows device name such as NUL or COM1.
+    """
+    if not isinstance(relative, str):
+        return "not a string"
+    if not relative:
+        return "empty path"
+    if len(relative) > RECORD_PATH_LIMIT:
+        return f"longer than {RECORD_PATH_LIMIT} characters"
+    if any(unicodedata.category(char) in _UNSAFE_CATEGORIES for char in relative):
+        return "control character in the path"
+    if "\\" in relative:
+        return "backslash in the path"
+    if ":" in relative:
+        return "colon in the path (drive or stream)"
+    if relative.startswith("/"):
+        return "absolute path"
+    for part in relative.split("/"):
+        if part == "..":
+            return "'..' leaves the folder"
+        if part in ("", "."):
+            return "empty or '.' part in the path"
+        if part[-1] in ". ":
+            return "a part ends with a dot or space"
+        if part.split(".", 1)[0].rstrip(" ").upper() in _DEVICE_NAMES:
+            return "Windows device name in the path"
+    return None
+
+
+def _stat_is_link(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
+
+
+def is_link(path: Path | str) -> bool:
+    """True for a symbolic link or a Windows junction. Only os.lstat is used; the target is not opened.
+
+    Other Windows reparse points (cloud sync placeholders, deduplicated files) are not links.
+    """
+    try:
+        return _stat_is_link(os.lstat(path))
+    except OSError:
+        return False
+
+
+def first_link(root: Path, relative: str) -> tuple[str | None, str | None]:
+    """Walk a checked relative path below root with os.lstat. Return (first linked part, error).
+
+    The linked part is a relative path such as ".claude" or ".game-planner/tools". Parts after one
+    that does not exist are not looked at. A part above the last one that exists but is not a folder
+    (a file where a folder must be) is an error, not "missing". Root itself and the folders above it
+    are not checked.
+    """
+    parts = relative.split("/")
+    path = Path(root)
+    for index, part in enumerate(parts):
+        path = path / part
+        shown_part = "/".join(parts[:index + 1])
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:  # includes NotADirectoryError
+            return None, f"cannot check {shown_part}: {exc.strerror or exc}"
+        if _stat_is_link(info):
+            return shown_part, None
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            return None, f"{shown_part} is not a folder"
+    return None, None
+
+
+def resolve_inside(root: Path, relative: Any) -> tuple[Path | None, str | None]:
+    """Return (path below root, None) or (None, why it cannot be used). Links are never followed."""
+    problem = record_path_problem(relative)
+    if problem:
+        return None, problem
+    link, error = first_link(root, relative)
+    if error:
+        return None, error
+    if link is not None:
+        return None, LINK_PROBLEM if link == relative else f"{link} is {LINK_PROBLEM}"
+    return Path(root).joinpath(*relative.split("/")), None
+
+
+def read_inside(root: Path, relative: Any, limit: int = FILE_LIMIT) -> tuple[bytes | None, str | None]:
+    """Read a regular file below root. Return (bytes, None), (None, None) when it is missing, or (None, why).
+
+    Folders, devices, FIFOs, links and files larger than `limit` bytes are not read.
+    """
+    path, problem = resolve_inside(root, relative)
+    if path is None:
+        return None, problem
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"cannot read: {exc.strerror or exc}"
+    if stat.S_ISDIR(info.st_mode):
+        return None, "a folder, not a file"
+    if not stat.S_ISREG(info.st_mode):
+        return None, "not a regular file"
+    if info.st_size > limit:
+        return None, f"larger than {limit // (1024 * 1024)} MB"
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        handle = os.fdopen(os.open(path, flags), "rb")
+        with handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None, "not a regular file"
+            data = handle.read(limit + 1)
+    except OSError as exc:
+        return None, f"cannot read: {exc.strerror or exc}"
+    if len(data) > limit:
+        return None, f"larger than {limit // (1024 * 1024)} MB"
+    return data, None
+
+
+def parse_json(data: bytes) -> tuple[Any, str | None]:
+    """Parse JSON bytes. Return (value, None) or (None, why). Never raises."""
+    try:
+        return json.loads(data.decode("utf-8")), None
+    except UnicodeDecodeError:
+        return None, "not UTF-8 text"
+    except RecursionError:
+        return None, "JSON nested too deeply"
+    except ValueError as exc:
+        return None, f"not valid JSON ({safe_text(str(exc))})"
+
+
+RECORD_MAPS = ("managed", "blocks", "wiki_schema")
+RECORD_OBJECTS = ("source", "previous", "plan", "document_templates")
+
+
+def clean_install_record(record: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """Check the types and paths of an install record. Return (usable copy, [(entry, problem)]).
+
+    managed, blocks and wiki_schema keep only {checked path: hash string} entries; source, previous,
+    plan and document_templates are kept only as objects. A document_templates value that is not an
+    object is a problem, because --upgrade judges documents by it; the others are just dropped.
+    """
+    clean = dict(record)
+    problems: list[tuple[str, str]] = []
+    for key in RECORD_MAPS:
+        value = record.get(key)
+        entries: dict[str, str] = {}
+        if value is not None and not isinstance(value, dict):
+            problems.append((key, f"must be an object of path: hash text, found {safe_text(value, 60)}"))
+        elif isinstance(value, dict):
+            for relative, expected in value.items():
+                problem = record_path_problem(relative)
+                if problem is None and not isinstance(expected, str):
+                    problem = "the recorded hash is not text"
+                if problem:
+                    label = f"{relative} (GamePlanner block)" if key == "blocks" else relative
+                    problems.append((f"{key}: {safe_text(label, 600)}", problem))
+                else:
+                    entries[relative] = expected
+        clean[key] = entries
+    for key in RECORD_OBJECTS:
+        value = record.get(key)
+        if value is not None and not isinstance(value, dict):
+            if key == "document_templates":
+                problems.append((key, f"must be an object, found {safe_text(value, 60)}"))
+            clean[key] = None
+    return clean, problems
+
+
+def python_command() -> str:
+    """The name of the running interpreter for printed commands (python, python3, ...)."""
+    name = Path(sys.executable or "").name
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    return name or "python"
 
 
 # Common helpers ---------------------------------------------------------------
@@ -54,7 +286,11 @@ def read_bytes_or_none(path: Path) -> bytes | None:
 
 
 def file_hash(path: Path) -> str | None:
-    """Return content_hash of a file, or None when it is missing."""
+    """Return content_hash of a file, or None when it is missing.
+
+    For files the user names on the command line. Files a project or record names are read
+    with read_inside(), which does not follow links.
+    """
     data = read_bytes_or_none(path)
     return None if data is None else content_hash(data)
 
@@ -157,17 +393,19 @@ def validate_work_order(data: Any) -> list[str]:
 def check_work_order_file(path: Path) -> int:
     """Validate one Work Order file, print the result, and return the exit code."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"Work Order validation FAILED: {exc}")
+        data, problem = parse_json(path.read_bytes())
+    except OSError as exc:
+        data, problem = None, str(exc)
+    if problem:
+        print(f"Work Order validation FAILED: {safe_text(str(path), 1000)}: {safe_text(problem, 1000)}")
         return 1
     errors = validate_work_order(data)
     if errors:
         print(f"Work Order validation FAILED with {len(errors)} issue(s):")
         for error in errors:
-            print(f"- {error}")
+            print(f"- {safe_text(error, 1000)}")
         return 1
-    print(f"Work Order validation PASS: {data['work_order_id']}")
+    print(f"Work Order validation PASS: {safe_text(data['work_order_id'])}")
     return 0
 
 
@@ -215,8 +453,12 @@ def lint_wiki(wiki_root: Path) -> list[str]:
         path = wiki_root / name
         if not path.is_file():
             errors.append(f"missing required file: {name}")
-        elif not path.read_text(encoding="utf-8").strip():
-            errors.append(f"required file is empty: {name}")
+            continue
+        try:
+            if not path.read_text(encoding="utf-8").strip():
+                errors.append(f"required file is empty: {name}")
+        except (OSError, ValueError) as exc:
+            errors.append(f"cannot read {name}: {exc}")
     for name in REQUIRED_DIRS:
         if not (wiki_root / name).is_dir():
             errors.append(f"missing required directory: {name}/")
@@ -227,7 +469,11 @@ def lint_wiki(wiki_root: Path) -> list[str]:
         for path in sorted(incidents_dir.glob("*.md")):
             if path.name.startswith("_"):
                 continue
-            text = path.read_text(encoding="utf-8")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, ValueError) as exc:
+                errors.append(f"{path.relative_to(wiki_root)}: cannot read ({exc})")
+                continue
             meta = parse_frontmatter(text)
             for field in ("incident_id", "title", "status", "severity", "occurred_at"):
                 if not meta.get(field):
@@ -267,9 +513,9 @@ def check_wiki(wiki_root: Path) -> int:
     if errors:
         print(f"Wiki lint FAILED with {len(errors)} issue(s):")
         for error in errors:
-            print(f"- {error}")
+            print(f"- {safe_text(error, 1000)}")
         return 1
-    print(f"Wiki lint PASS: {wiki_root}")
+    print(f"Wiki lint PASS: {safe_text(str(wiki_root), 1000)}")
     return 0
 
 
@@ -277,46 +523,87 @@ def check_wiki(wiki_root: Path) -> int:
 
 
 def read_install_record(root: Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Return (record, error). Both are None when the project has no install record."""
-    path = root / INSTALL_RECORD
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    """Return (record, error). Both are None when the project has no install record.
+
+    The record is read only as a regular file below root, never through a link. Its entries are
+    not checked here; see clean_install_record().
+    """
+    data, problem = read_inside(root, INSTALL_RECORD, JSON_LIMIT)
+    if data is None and problem is None:
         return None, None
-    except (OSError, ValueError) as exc:
-        return None, f"cannot read {INSTALL_RECORD}: {exc}"
+    if problem is None:
+        data, problem = parse_json(data)
+    if problem:
+        return None, f"cannot read {INSTALL_RECORD}: {problem}"
     if not isinstance(data, dict):
         return None, f"{INSTALL_RECORD} must contain a JSON object"
     return data, None
 
 
-def block_hash(path: Path) -> str | None:
-    """Return the hash of the GamePlanner block in a file, or None when the file or block is missing."""
-    data = read_bytes_or_none(path)
-    if data is None:
-        return None
-    block = extract_block(data.decode("utf-8"))
-    return None if block is None else content_hash(block)
+def read_config(root: Path) -> tuple[Any, str | None, bool]:
+    """Return (config.json value, problem, found) without following links or raising."""
+    data, problem = read_inside(root, CONFIG_FILE, JSON_LIMIT)
+    if data is None and problem is None:
+        return None, None, False
+    if problem is None:
+        data, problem = parse_json(data)
+    return data, problem, True
 
 
-def record_differences(root: Path, record: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Compare managed files and blocks on disk with the record. Return (edited, missing)."""
-    edited: list[str] = []
-    missing: list[str] = []
-    for relative, expected in sorted((record.get("managed") or {}).items()):
-        actual = file_hash(root / relative)
-        if actual is None:
-            missing.append(relative)
-        elif actual != expected:
-            edited.append(relative)
-    for relative, expected in sorted((record.get("blocks") or {}).items()):
+def compare_record(root: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """Compare the files and blocks a checked record names with the disk.
+
+    Return {"matched", "edited", "missing", "not_read", "blocks", "wiki_schema"}. Entries that cannot
+    be read (a bad path, a link, not a regular file, too large, not UTF-8) are only listed in
+    not_read with the reason; they are not counted as matching, edited or missing.
+    """
+    result: dict[str, Any] = {
+        "matched": 0, "edited": [], "missing": [], "not_read": [], "blocks": [], "wiki_schema": [],
+    }
+    for relative, expected in sorted(record["managed"].items()):
+        data, problem = read_inside(root, relative, FILE_LIMIT)
+        if problem:
+            result["not_read"].append((relative, problem))
+        elif data is None:
+            result["missing"].append(relative)
+        elif content_hash(data) != expected:
+            result["edited"].append(relative)
+        else:
+            result["matched"] += 1
+    for relative, expected in sorted(record["blocks"].items()):
         label = f"{relative} (GamePlanner block)"
-        actual = block_hash(root / relative)
-        if actual is None:
-            missing.append(label)
-        elif actual != expected:
-            edited.append(label)
-    return edited, missing
+        data, problem = read_inside(root, relative, FILE_LIMIT)
+        block = None
+        if problem is None and data is not None:
+            try:
+                block = extract_block(data.decode("utf-8"))
+            except UnicodeDecodeError:
+                problem = "not UTF-8 text; block not read"
+        if problem:
+            result["not_read"].append((label, problem))
+            result["blocks"].append(f"{relative} not read")
+        elif block is None:
+            result["missing"].append(label)
+            result["blocks"].append(f"{relative} missing")
+        elif content_hash(block) != expected:
+            result["edited"].append(label)
+            result["blocks"].append(f"{relative} differs from the record")
+        else:
+            result["matched"] += 1
+            result["blocks"].append(f"{relative} matches the record")
+    for relative, expected in sorted(record["wiki_schema"].items()):
+        data, problem = read_inside(root, relative, FILE_LIMIT)
+        if problem:
+            result["not_read"].append((relative, problem))
+            continue
+        if data is None:
+            state = "missing"
+        elif content_hash(data) == expected:
+            state = "same as the installed original (--upgrade refreshes it)"
+        else:
+            state = "edited by the project (--upgrade keeps it)"
+        result["wiki_schema"].append((relative, state))
+    return result
 
 
 def recorded_agents_text(record: dict[str, Any]) -> str:
@@ -325,8 +612,8 @@ def recorded_agents_text(record: dict[str, Any]) -> str:
     if agents is None:
         return "codex (not recorded; installed before --agents existed)"
     if isinstance(agents, list) and all(isinstance(item, str) for item in agents):
-        return ", ".join(agents) if agents else "(none)"
-    return f"invalid value in the record: {json.dumps(agents, ensure_ascii=False)}"
+        return safe_text(", ".join(agents)) if agents else "(none)"
+    return f"invalid value in the record: {safe_text(agents)}"
 
 
 def find_project_root(start: Path) -> Path | None:
@@ -340,20 +627,24 @@ def find_project_root(start: Path) -> Path | None:
     return None
 
 
+def print_list(title: str, items: list[str], limit: int = LIST_LIMIT) -> None:
+    """Print a title and up to `limit` lines, then how many more there are."""
+    print(title)
+    for item in items[:limit]:
+        print(f"- {item}")
+    if len(items) > limit:
+        print(f"... and {len(items) - limit} more")
+
+
 def show_project_state(root: Path) -> None:
     """Print the project state from config.json as written. Never fails."""
-
-    def shown(value: Any) -> str:
-        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-
     missing = "(missing in config.json)"
-    try:
-        config = json.loads((root / CONFIG_FILE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    config, problem, found = read_config(root)
+    if not found:
         print(f"Project state: no {CONFIG_FILE}; stage and contract status are unknown")
         return
-    except (OSError, ValueError) as exc:
-        print(f"Project state: cannot read {CONFIG_FILE}: {exc}")
+    if problem:
+        print(f"Project state: cannot read {CONFIG_FILE}: {problem}")
         return
     if not isinstance(config, dict):
         print(f"Project state: {CONFIG_FILE} must contain a JSON object")
@@ -365,15 +656,15 @@ def show_project_state(root: Path) -> None:
         print(f"- state: {missing}")
     for key, label in (("current_stage", "Current stage"), ("contract_status", "Contract status"),
                        ("source_plan", "Source plan")):
-        print(f"- {label}: {shown(state[key]) if key in state else missing}")
-    print(f"- Profile: {shown(config['profile']) if 'profile' in config else '(not set)'}")
-    print(f"- Skills installed: {shown(config['skills_installed']) if 'skills_installed' in config else missing}")
+        print(f"- {label}: {safe_text(state[key]) if key in state else missing}")
+    print(f"- Profile: {safe_text(config['profile']) if 'profile' in config else '(not set)'}")
+    print(f"- Skills installed: {safe_text(config['skills_installed']) if 'skills_installed' in config else missing}")
     commands = config.get("verification_commands")
     if not isinstance(commands, dict):
         print(f"- Verification commands: {missing}")
     else:
         unset = [name for name, value in commands.items() if value == "UNSET"]
-        print(f"- Verification commands still UNSET: {', '.join(unset) if unset else 'none'}")
+        print(f"- Verification commands still UNSET: {safe_text(', '.join(unset)) if unset else 'none'}")
 
 
 def show_status(root: Path) -> int:
@@ -388,67 +679,60 @@ def show_install_record(root: Path) -> int:
         print(f"GamePlanner status FAILED: {error}")
         return 1
     if record is None:
-        print(f"No GamePlanner install record: {root / INSTALL_RECORD}")
-        config_path = root / CONFIG_FILE
-        if config_path.is_file():
-            try:
-                config = json.loads(config_path.read_text(encoding="utf-8"))
-                version = config.get("game_planner_version", "unknown") if isinstance(config, dict) else "unknown"
-            except (OSError, ValueError):
-                version = "unreadable"
+        print(f"No GamePlanner install record: {safe_text(str(root / INSTALL_RECORD), 1000)}")
+        config, problem, found = read_config(root)
+        if found:
+            if problem:
+                version = f"unreadable ({problem})"
+            elif isinstance(config, dict):
+                version = safe_text(config.get("game_planner_version", "unknown"))
+            else:
+                version = "unknown"
             print(f"- config.json says game_planner_version {version} (not used to judge the files)")
         print("Run scripts/bootstrap_project.py <target> --upgrade from GamePlanner to compare the files "
               "with the original release and create the record.")
         return 1
 
+    record, problems = clean_install_record(record)
     source = record.get("source") or {}
-    dirty = {True: "with uncommitted changes", False: "clean"}.get(source.get("dirty"), "unknown state")
+    dirty = source.get("dirty")
+    dirty_text = "with uncommitted changes" if dirty is True else "clean" if dirty is False else "unknown state"
     print(f"GamePlanner install record: {INSTALL_RECORD}")
-    print(f"- Version: {record.get('game_planner_version', 'unknown')}")
-    print(f"- Source commit: {source.get('commit') or 'unknown'} ({dirty})")
-    print(f"- Installed at: {record.get('installed_at', 'unknown')} by {record.get('installed_by', 'unknown')}")
+    print(f"- Version: {safe_text(record.get('game_planner_version', 'unknown'))}")
+    print(f"- Source commit: {safe_text(source.get('commit') or 'unknown')} ({dirty_text})")
+    print(f"- Installed at: {safe_text(record.get('installed_at', 'unknown'))} "
+          f"by {safe_text(record.get('installed_by', 'unknown'))}")
     previous = record.get("previous")
     if isinstance(previous, dict):
-        old_version = previous.get("game_planner_version") or (
-            f"{previous.get('config_game_planner_version') or 'unknown'} (config.json, no install record)"
+        old_version = safe_text(previous.get("game_planner_version")) if previous.get("game_planner_version") else (
+            f"{safe_text(previous.get('config_game_planner_version') or 'unknown')} (config.json, no install record)"
         )
-        print(f"- Upgraded from: {old_version} (files judged by {previous.get('judged_by', 'unknown')})")
+        print(f"- Upgraded from: {old_version} (files judged by {safe_text(previous.get('judged_by', 'unknown'))})")
     plan = record.get("plan")
     if isinstance(plan, dict):
-        print(f"- Plan: {plan.get('path')} sha256:{plan.get('sha256')} modified {plan.get('modified_at')}")
+        print(f"- Plan: {safe_text(plan.get('path'), 600)} sha256:{safe_text(plan.get('sha256'))} "
+              f"modified {safe_text(plan.get('modified_at'))}")
     print(f"- Agents: {recorded_agents_text(record)}")
 
-    edited, missing = record_differences(root, record)
-    total = len(record.get("managed") or {}) + len(record.get("blocks") or {})
-    print(f"- Managed files: {total - len(edited) - len(missing)} of {total} match the record")
-    blocks = record.get("blocks") or {}
-    if blocks:
-        states = []
-        for relative, expected in sorted(blocks.items()):
-            actual = block_hash(root / relative)
-            if actual is None:
-                state = "missing"
-            else:
-                state = "matches the record" if actual == expected else "differs from the record"
-            states.append(f"{relative} {state}")
-        print(f"- Guidance blocks: {'; '.join(states)}")
-    if edited:
-        print("Managed files edited by hand (they differ from the record; --upgrade keeps them):")
-        for relative in edited:
-            print(f"- {relative}")
-    if missing:
-        print("Managed files missing:")
-        for relative in missing:
-            print(f"- {relative}")
-    for relative, expected in sorted((record.get("wiki_schema") or {}).items()):
-        actual = file_hash(root / relative)
-        if actual is None:
-            state = "missing"
-        elif actual == expected:
-            state = "same as the installed original (--upgrade refreshes it)"
-        else:
-            state = "edited by the project (--upgrade keeps it)"
-        print(f"- {relative}: {state}")
+    found = compare_record(root, record)
+    not_read = [(safe_text(label, 600), reason) for label, reason in problems]
+    not_read += [(safe_text(label, 600), reason) for label, reason in found["not_read"]]
+    total = found["matched"] + len(found["edited"]) + len(found["missing"])
+    line = f"- Managed files: {found['matched']} of {total} match the record"
+    if not_read:
+        line += f"; {len(not_read)} record entries not read (listed below)"
+    print(line)
+    if found["blocks"]:
+        print(f"- Guidance blocks: {'; '.join(safe_text(state, 600) for state in found['blocks'])}")
+    if found["edited"]:
+        print_list("Managed files edited by hand (they differ from the record; --upgrade keeps them):",
+                   [safe_text(relative, 600) for relative in found["edited"]])
+    if found["missing"]:
+        print_list("Managed files missing:", [safe_text(relative, 600) for relative in found["missing"]])
+    for relative, state in found["wiki_schema"]:
+        print(f"- {safe_text(relative, 600)}: {state}")
+    if not_read:
+        print_list(f"Record entries not read ({len(not_read)}):", [f"{label}: {reason}" for label, reason in not_read])
     return 0
 
 
@@ -478,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
         return check_wiki(args.wiki_root)
     root = args.root.resolve() if args.root else find_project_root(Path.cwd().resolve())
     if root is None:
-        print(f"No GamePlanner project (.game-planner/) at or above {Path.cwd()}; pass --root.")
+        print(f"No GamePlanner project (.game-planner/) at or above {safe_text(str(Path.cwd()), 1000)}; pass --root.")
         return 1
     return show_status(root)
 
