@@ -55,6 +55,7 @@ class BootstrapCommandTests(unittest.TestCase):
                 ([str(temp / "c")], "--slug"),
                 ([str(temp / "d"), "--upgrade"], "does not exist"),
                 ([str(temp / "e"), "--upgrade", "--slug", "my-game"], "do not combine"),
+                ([str(temp / "f"), "--slug", "my-game", "--agents", "codex,cursor"], "choose from codex, claude"),
             ]
             for args, needle in cases:
                 code, out = run_script(BOOTSTRAP, *args)
@@ -75,6 +76,33 @@ class BootstrapCommandTests(unittest.TestCase):
             self.assertTrue(folder.startswith(".game-planner/backups/"), line)
             saved = target / folder / "docs/foundation/GAME_CONTRACT.md"
             self.assertEqual("채운 계약\n", saved.read_text(encoding="utf-8"))
+
+    def test_agents_install_and_upgrade_with_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "게임"
+            code, out = run_script(BOOTSTRAP, str(target), "--slug", "my-game", "--agents", "claude,codex")
+            self.assertEqual(0, code, out)
+            self.assertIn("Agents: codex, claude", out)
+            self.assertIn("+ CLAUDE.md", out)
+            self.assertFalse((target / "GEMINI.md").exists())
+
+            code, out = run_script(BOOTSTRAP, str(target), "--upgrade", "--agents", "codex,gemini", "--dry-run")
+            self.assertEqual(0, code, out)
+            self.assertIn("Agents: codex, claude -> codex, gemini", out)
+            self.assertIn("+ GEMINI.md (GamePlanner block created)", out)
+            self.assertIn("CLAUDE.md keeps its GamePlanner block, but it is no longer managed", out)
+            self.assertFalse((target / "GEMINI.md").exists())
+
+            code, out = run_script(BOOTSTRAP, str(target), "--upgrade", "--agents", "codex,gemini")
+            self.assertEqual(0, code, out)
+            self.assertTrue((target / "GEMINI.md").is_file())
+            self.assertTrue((target / "CLAUDE.md").is_file())
+            record = json.loads((target / INSTALL_RECORD).read_text(encoding="utf-8"))
+            self.assertEqual(["codex", "gemini"], record["agents"])
+
+            code, out = run_script(BOOTSTRAP, str(target), "--upgrade", "--agents", "claude-code")
+            self.assertEqual(2, code, out)
+            self.assertIn("choose from", out)
 
     def test_upgrade_dry_run_lists_changes_and_documents_to_move(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

@@ -136,6 +136,34 @@ class InstallRecordTests(unittest.TestCase):
             ):
                 self.assertIn(line, out)
 
+    def test_status_shows_the_agents_and_each_guidance_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = install(Path(temp), agents="codex,claude,gemini")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertIn("- Agents: codex, claude, gemini", out)
+            self.assertIn(
+                "- Guidance blocks: AGENTS.md matches the record; CLAUDE.md matches the record; "
+                "GEMINI.md matches the record",
+                out,
+            )
+
+            claude = target / "CLAUDE.md"
+            edited = claude.read_text(encoding="utf-8").replace("@AGENTS.md", "@AGENTS.md\n- 메모")
+            claude.write_text(edited, encoding="utf-8")
+            (target / "GEMINI.md").unlink()
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertIn("CLAUDE.md differs from the record; GEMINI.md missing", out)
+            self.assertIn("- CLAUDE.md (GamePlanner block)", out.split("edited by hand", 1)[1])
+            self.assertIn("- GEMINI.md (GamePlanner block)", out.split("Managed files missing", 1)[1])
+
+            record_path = target / gp.INSTALL_RECORD
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            del record["agents"]
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertIn("- Agents: codex (not recorded; installed before --agents existed)", out)
+
     def test_status_survives_a_missing_broken_or_partial_config(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             target = install(Path(temp))

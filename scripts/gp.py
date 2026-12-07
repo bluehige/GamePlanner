@@ -319,6 +319,16 @@ def record_differences(root: Path, record: dict[str, Any]) -> tuple[list[str], l
     return edited, missing
 
 
+def recorded_agents_text(record: dict[str, Any]) -> str:
+    """The agent tools the install record names, as one line. Older records name none and mean codex."""
+    agents = record.get("agents")
+    if agents is None:
+        return "codex (not recorded; installed before --agents existed)"
+    if isinstance(agents, list) and all(isinstance(item, str) for item in agents):
+        return ", ".join(agents) if agents else "(none)"
+    return f"invalid value in the record: {json.dumps(agents, ensure_ascii=False)}"
+
+
 def find_project_root(start: Path) -> Path | None:
     """Find the nearest folder at or above `start` that holds .game-planner/."""
     for candidate in (start, *start.parents):
@@ -406,10 +416,22 @@ def show_install_record(root: Path) -> int:
     plan = record.get("plan")
     if isinstance(plan, dict):
         print(f"- Plan: {plan.get('path')} sha256:{plan.get('sha256')} modified {plan.get('modified_at')}")
+    print(f"- Agents: {recorded_agents_text(record)}")
 
     edited, missing = record_differences(root, record)
     total = len(record.get("managed") or {}) + len(record.get("blocks") or {})
     print(f"- Managed files: {total - len(edited) - len(missing)} of {total} match the record")
+    blocks = record.get("blocks") or {}
+    if blocks:
+        states = []
+        for relative, expected in sorted(blocks.items()):
+            actual = block_hash(root / relative)
+            if actual is None:
+                state = "missing"
+            else:
+                state = "matches the record" if actual == expected else "differs from the record"
+            states.append(f"{relative} {state}")
+        print(f"- Guidance blocks: {'; '.join(states)}")
     if edited:
         print("Managed files edited by hand (they differ from the record; --upgrade keeps them):")
         for relative in edited:

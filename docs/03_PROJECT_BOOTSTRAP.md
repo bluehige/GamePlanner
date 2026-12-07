@@ -3,7 +3,8 @@
 `bootstrap_project.py`는 기존 게임 프로젝트를 삭제하지 않고, 존재하지 않는 GamePlanner 기본 파일만 생성한다. 이미 설치한 프로젝트의 GamePlanner 파일을 새 버전으로 올릴 때는 `--upgrade`를 쓴다.
 
 ```text
-AGENTS.md                                   GamePlanner 블록만 추가
+AGENTS.md                                   GamePlanner 블록만 추가 (정본 안내)
+CLAUDE.md, GEMINI.md                        --agents로 고른 도구에 필요할 때만, 블록만 추가
 .game-planner/config.json
 .game-planner/install.json                  설치 기록 (버전, 출처 커밋, 해시)
 .game-planner/tools/gp.py                   검사 로직과 status 명령
@@ -56,13 +57,34 @@ python scripts/bootstrap_project.py ../MyGame \
 
 초기화 후 가장 먼저 `docs/foundation/GAME_CONTRACT.md`를 완성하고 `02-game-foundation-director`의 완료 게이트를 통과한다.
 
+## 도구 고르기 (`--agents`)
+
+이 프로젝트에서 쓸 에이전트 도구를 쉼표로 고른다. 값은 `codex`, `claude`, `antigravity`, `gemini`(Gemini CLI)이고, 주지 않으면 `codex`다. 대소문자와 순서는 상관없고, 기록할 때는 위 순서로 맞춘다. 모르는 값을 주면 고를 수 있는 값을 보여 주고 아무것도 쓰지 않은 채 종료 코드 2로 멈춘다.
+
+```bash
+python scripts/bootstrap_project.py ../MyGame --slug my-game --agents codex,claude,antigravity,gemini
+```
+
+| 값 | 생기는 것 |
+| --- | --- |
+| (무엇을 고르든) | `AGENTS.md`의 GamePlanner 블록. 안내의 정본이다 |
+| `codex` | 추가 파일 없음 |
+| `claude` | `CLAUDE.md`에 `@AGENTS.md`를 불러오는 10줄 이하 블록 |
+| `antigravity` | 추가 파일 없음 |
+| `gemini` | `GEMINI.md`에 `@AGENTS.md`만 불러오는 짧은 블록 |
+
+- 블록 문안은 `templates/CLAUDE_BLOCK.template.md`, `templates/GEMINI_BLOCK.template.md`에 있다. 어느 도구에 어느 파일이 필요한지는 `adapters/tools.json`의 `guidance_block`이 정하고, 그 근거는 [08. 도구 대응](08_TOOL_ADAPTERS.md)에 있다.
+- `CLAUDE.md`·`GEMINI.md` 블록은 `AGENTS.md` 블록과 같은 표시(`<!-- game-planner:start -->` ~ `<!-- game-planner:end -->`)와 같은 규칙을 쓴다. 파일이 없으면 블록만 든 파일을 만들고, 있으면 기존 내용 뒤에 덧붙이며, 다시 실행해도 블록은 하나다.
+- 고른 값은 설치 기록의 `agents`에 남는다. `--force` 없이 다시 실행하면 기록된 도구와 새로 고른 도구를 합쳐 기록하고, 빠진 블록만 만든다.
+- 설치한 뒤 도구를 바꾸려면 `--upgrade --agents <값>`을 쓴다(아래 `--upgrade` 참고).
+
 ## 파일 종류
 
 | 종류 | 파일 | 기본 실행 | `--upgrade` |
 | --- | --- | --- | --- |
-| 관리 파일 | `.game-planner/tools/`, `.game-planner/schemas/`, `.game-planner/templates/`, `--install-skills`로 복사한 번호 스킬, `AGENTS.md`의 GamePlanner 블록 | 없을 때만 만든다 | 설치 원본 그대로면 새 버전으로 바꾸고, 손댄 파일은 그대로 두고 알린다 |
+| 관리 파일 | `.game-planner/tools/`, `.game-planner/schemas/`, `.game-planner/templates/`, `--install-skills`로 복사한 번호 스킬, `AGENTS.md`와 고른 도구의 `CLAUDE.md`·`GEMINI.md`에 든 GamePlanner 블록 | 없을 때만 만든다 | 설치 원본 그대로면 새 버전으로 바꾸고, 손댄 파일은 그대로 두고 알린다 |
 | 혼합 파일 | `.game-planner/config.json` | 없을 때만 만든다 | 키 단위로 병합한다 |
-| 사용자 파일 | `docs/foundation/`, `.agents/skills/<slug>-foundation/`, `.game-wiki/`의 기록, `AGENTS.md`의 블록 밖 | 없을 때만 만든다 | 쓰지 않는다 |
+| 사용자 파일 | `docs/foundation/`, `.agents/skills/<slug>-foundation/`, `.game-wiki/`의 기록, `AGENTS.md`·`CLAUDE.md`·`GEMINI.md`의 블록 밖 | 없을 때만 만든다 | 쓰지 않는다 |
 
 `.game-wiki/SCHEMA.md`는 사용자 파일로 다루되, 설치한 원본 그대로일 때만 `--upgrade`가 새 버전으로 바꾼다.
 
@@ -71,9 +93,12 @@ python scripts/bootstrap_project.py ../MyGame \
 ```bash
 python scripts/bootstrap_project.py ../MyGame --upgrade --dry-run
 python scripts/bootstrap_project.py ../MyGame --upgrade
+python scripts/bootstrap_project.py ../MyGame --upgrade --agents codex,claude --dry-run
 ```
 
-- 프로젝트 값(slug, 제목, 엔진, 플랫폼, 장르, 기획서 경로, 스킬 설치 여부)은 `config.json`에서 읽는다. `--slug`, `--title`, `--engine`, `--platform`, `--genre`, `--plan`, `--install-skills`, `--force`와 함께 쓰면 아무것도 쓰지 않고 종료 코드 2로 멈춘다.
+- 프로젝트 값(slug, 제목, 엔진, 플랫폼, 장르, 기획서 경로, 스킬 설치 여부)은 `config.json`에서 읽는다. `--slug`, `--title`, `--engine`, `--platform`, `--genre`, `--plan`, `--install-skills`, `--force`와 함께 쓰면 아무것도 쓰지 않고 종료 코드 2로 멈춘다. 함께 쓸 수 있는 설치 옵션은 `--dry-run`, `--gitattributes`, `--agents`다.
+- 안내 블록은 설치 기록의 `agents`대로 다룬다(기록에 `agents`가 없는 옛 설치본은 `codex`로 본다). `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`의 블록 모두 관리 파일과 같은 규칙으로 갱신하고 해시를 기록한다.
+- `--agents <값>`을 주면 설치 기록의 `agents`를 그 값으로 바꾸고, 새로 든 도구의 블록을 만든다. 값에서 빠진 도구의 블록은 지우지 않고 그대로 두며, 더는 관리하지 않는다는 것을 출력(`Note:`)으로 알리고 기록의 `blocks`에서 뺀다. 출력 첫머리의 `Agents: codex -> codex, claude`가 바뀌는 값을 보여 주고, `--dry-run`과 함께 쓰면 이 변화도 쓰지 않고 보여 준다.
 - 관리 파일은 설치 원본의 해시와 비교한다. 원본과 같으면 새 버전으로 바꾸고, 없으면 새로 만들고, 원본과 다르면(손댄 파일) 그대로 두고 `Kept` 목록에 올린다. 출력의 `~`는 바뀌는 파일, `+`는 새로 생기는 파일이다.
 - 원본은 `.game-planner/install.json`의 해시다. 설치 기록이 없는 프로젝트(0.2.0까지의 버전으로 설치)는 GamePlanner 저장소의 `v0.2.0` 태그에서 `git show`로 꺼낸 템플릿을 `config.json`의 값으로 채워 원본으로 삼는다. 이때 `config.json`의 `game_planner_version`은 판정에 쓰지 않는다. GamePlanner가 Git 저장소가 아니거나 태그를 읽을 수 없으면, 이번 버전과 다른 파일은 모두 그대로 두고 그 사실을 알린다.
 - 바꾸기 전에 내용이 달라지는 파일을 `.game-planner/backups/<시각>/`에 복사하고 그 폴더를 출력한다. `.game-planner/backups/.gitignore`(`*`)가 백업을 커밋에서 뺀다.
@@ -101,8 +126,9 @@ python scripts/bootstrap_project.py ../MyGame --upgrade
   "installed_at": "2026-11-30T09:00:00+09:00",
   "installed_by": "bootstrap_project.py",
   "hash_method": "sha256 of the UTF-8 bytes after turning CRLF and CR into LF",
+  "agents": ["codex", "claude"],
   "managed": {".game-planner/tools/gp.py": "<sha256>"},
-  "blocks": {"AGENTS.md": "<sha256>"},
+  "blocks": {"AGENTS.md": "<sha256>", "CLAUDE.md": "<sha256>"},
   "wiki_schema": {".game-wiki/SCHEMA.md": "<sha256>"},
   "document_templates": {
     "docs/foundation/GAME_CONTRACT.md": {"template": "GAME_CONTRACT.template.md", "sha256": "<sha256>"}
@@ -113,6 +139,7 @@ python scripts/bootstrap_project.py ../MyGame --upgrade
 
 - `source`는 설치에 쓴 GamePlanner 저장소의 커밋과 미커밋 변경 여부다. GamePlanner가 Git 저장소가 아니면 `null`이다.
 - 해시는 CRLF·CR을 LF로 바꾼 뒤 계산한다. 줄바꿈만 다른 파일은 같은 파일로 본다.
+- `agents`는 `--agents`로 고른 도구 ID 목록이다. `blocks`의 해시는 표시 줄을 포함한 블록 부분만으로 계산한다. `agents`가 없는 기록은 `["codex"]`로 본다.
 - `--upgrade` 뒤에는 `previous`에 이전 버전과 판정 근거(`install record` 또는 `git show v0.2.0`)가 남는다.
 - 기록이 없는 기존 프로젝트에 `--upgrade`나 `--force` 없이 부트스트랩을 다시 실행하면 기록을 만들지 않고 `--upgrade`를 안내한다. 기록은 `--upgrade`가 원본과 비교한 뒤 만든다.
 
@@ -144,12 +171,12 @@ python .game-planner/tools/gp.py wiki-lint .game-wiki
 python .game-planner/tools/gp.py status
 ```
 
-`gp.py status`는 설치 기록(버전, 출처 커밋, 설치 시각, 기획서 해시)을 보여 주고, 기록과 해시가 다른 관리 파일(손으로 고친 파일)과 없어진 관리 파일을 가리킨다. `--root`를 주지 않으면 현재 폴더에서 위로 올라가며 `.game-planner/`가 있는 폴더를 찾는다. 설치 기록이 없으면 종료 코드 1과 함께 `--upgrade`를 안내한다.
+`gp.py status`는 설치 기록(버전, 출처 커밋, 설치 시각, 기획서 해시)을 보여 주고, 기록과 해시가 다른 관리 파일(손으로 고친 파일)과 없어진 관리 파일을 가리킨다. 기록된 도구(`- Agents: codex, claude`)와 기록에 든 안내 블록마다 기록과 같은지(`- Guidance blocks: AGENTS.md matches the record; CLAUDE.md matches the record`)도 한 줄씩 보여 준다. `--root`를 주지 않으면 현재 폴더에서 위로 올라가며 `.game-planner/`가 있는 폴더를 찾는다. 설치 기록이 없으면 종료 코드 1과 함께 `--upgrade`를 안내한다.
 
 ## 줄바꿈
 
 - 새로 만드는 파일은 OS와 상관없이 LF로 쓴다. 기획서 사본만 원본 바이트를 그대로 복사한다.
-- 기존 `AGENTS.md`(블록 추가·교체)와 `.gitattributes`는 파일이 쓰던 줄바꿈을 따른다. 블록 밖 내용은 바꾸지 않는다.
+- 기존 `AGENTS.md`·`CLAUDE.md`·`GEMINI.md`(블록 추가·교체)와 `.gitattributes`는 파일이 쓰던 줄바꿈을 따른다. 블록 밖 내용은 바꾸지 않는다.
 - `--gitattributes`를 주면 대상 저장소의 `.gitattributes`에 GamePlanner 파일(`.game-planner/`, `.game-wiki/`, `docs/foundation/`, `docs/game-planner/`, `.agents/skills/`)을 LF로 고정하는 블록(`# game-planner:start` ~ `# game-planner:end`)을 추가한다. 주지 않으면 `.gitattributes`를 만들지도 고치지도 않는다.
 
 ## 스킬 설치
@@ -158,7 +185,7 @@ python .game-planner/tools/gp.py status
 
 ## AGENTS.md 블록
 
-대상 저장소의 `AGENTS.md`에 `<!-- game-planner:start -->`와 `<!-- game-planner:end -->` 사이의 블록을 추가한다. 파일이 없으면 만들고, 있으면 기존 내용 뒤에 덧붙인다. 블록이 이미 있으면 건너뛰며 `--force`일 때만 블록 부분을 교체한다. `--upgrade`는 블록이 설치 원본 그대로일 때만 교체한다. 블록 밖의 내용은 건드리지 않는다.
+대상 저장소의 `AGENTS.md`에 `<!-- game-planner:start -->`와 `<!-- game-planner:end -->` 사이의 블록을 추가한다. 이 블록이 정본이고, `CLAUDE.md`·`GEMINI.md`의 블록(`--agents`)은 이 파일을 불러올 뿐 내용을 옮겨 적지 않는다. 파일이 없으면 만들고, 있으면 기존 내용 뒤에 덧붙인다. 블록이 이미 있으면 건너뛰며 `--force`일 때만 블록 부분을 교체한다. `--upgrade`는 블록이 설치 원본 그대로일 때만 교체한다. 블록 밖의 내용은 건드리지 않는다.
 
 ## config.json의 상태
 

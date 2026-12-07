@@ -16,7 +16,7 @@ from scripts.bootstrap_project import (
     run_bootstrap,
     run_upgrade,
 )
-from scripts.gp import file_hash
+from scripts.gp import content_hash, file_hash
 from scripts.wiki_lint import lint_wiki
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +30,7 @@ def set_version(release: Path, version: str) -> None:
 
 def make_release(release: Path, version: str) -> Path:
     """Copy what the bootstrap reads from GamePlanner into a separate release folder."""
-    for name in ("scripts", "schemas", "templates"):
+    for name in ("scripts", "schemas", "templates", "adapters"):
         shutil.copytree(REPO_ROOT / name, release / name, ignore=shutil.ignore_patterns("__pycache__"))
     set_version(release, version)
     return release
@@ -424,6 +424,202 @@ class UpgradeAndBackupTests(unittest.TestCase):
         self.assertIn("+documents.design_spec", changed)
         untouched, _ = merge_config(dict(old, schema_version="2.0"), fresh)
         self.assertEqual("2.0", untouched["schema_version"])
+
+
+TOOL_SPECIFIC_WORDS = ("Claude", "Codex", "Gemini", "Antigravity", "agy", ".claude/", ".codex/", ".gemini/", ".agent/")
+OWN_LINE_RULE = "- 스킬을 자동으로 불러오지 않는 도구에서는 해당 파일을 직접 읽고 따른다."
+
+
+def blocks_in(path: Path) -> int:
+    return path.read_text(encoding="utf-8").count(AGENTS_BLOCK_START)
+
+
+def block_lines(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    begin = text.index(AGENTS_BLOCK_START)
+    end = text.index(AGENTS_BLOCK_END) + len(AGENTS_BLOCK_END)
+    return text[begin:end].splitlines()
+
+
+class AgentsOptionTests(unittest.TestCase):
+    def install(self, temp: Path, release: Path = REPO_ROOT, **options):
+        target = temp / "게임 저장소"
+        outcome = run_bootstrap(
+            target, "my-game", "My Game", "Godot", ["Windows"], "RPG", repo_root=release, **options
+        )
+        return target, outcome
+
+    def record(self, target: Path) -> dict:
+        return json.loads((target / ".game-planner/install.json").read_text(encoding="utf-8"))
+
+    def test_default_writes_only_the_agents_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target, outcome = self.install(Path(temp))
+            self.assertTrue((target / "AGENTS.md").is_file())
+            self.assertFalse((target / "CLAUDE.md").exists())
+            self.assertFalse((target / "GEMINI.md").exists())
+            self.assertEqual(["codex"], outcome.agents)
+            record = self.record(target)
+            self.assertEqual(["codex"], record["agents"])
+            self.assertEqual(["AGENTS.md"], sorted(record["blocks"]))
+
+    def test_claude_gets_a_short_block_that_imports_agents_md(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target, _ = self.install(Path(temp), agents="claude")
+            lines = block_lines(target / "CLAUDE.md")
+            self.assertLessEqual(len(lines), 10, lines)
+            self.assertIn("@AGENTS.md", lines)
+            self.assertIn("game-planner", "\n".join(lines))
+            self.assertTrue((target / "AGENTS.md").is_file())
+            self.assertFalse((target / "GEMINI.md").exists())
+
+    def test_gemini_gets_a_block_that_imports_agents_md(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target, _ = self.install(Path(temp), agents="gemini")
+            lines = block_lines(target / "GEMINI.md")
+            self.assertIn("@AGENTS.md", lines)
+            self.assertNotIn("game-production-router", "\n".join(lines))
+            self.assertFalse((target / "CLAUDE.md").exists())
+
+    def test_antigravity_alone_adds_no_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            target, outcome = self.install(temp, agents="antigravity")
+            codex_target, codex = self.install(temp / "codex")
+            self.assertFalse((target / "CLAUDE.md").exists())
+            self.assertFalse((target / "GEMINI.md").exists())
+            self.assertEqual(
+                sorted(item.relative for item in codex.changes), sorted(item.relative for item in outcome.changes)
+            )
+            self.assertEqual(["antigravity"], self.record(target)["agents"])
+
+    def test_every_agent_in_declared_order_and_a_rerun_keeps_one_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "게임 저장소"
+            target.mkdir()
+            claude = target / "CLAUDE.md"
+            claude.write_text("# 팀 규칙\n\n- 이 줄은 남는다\n", encoding="utf-8")
+            run_bootstrap(
+                target, "my-game", "My Game", "Godot", ["Windows"], "RPG", agents="gemini,CLAUDE, codex,antigravity"
+            )
+            again = run_bootstrap(target, "my-game", "My Game", "Godot", ["Windows"], "RPG", agents="gemini,claude")
+            for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+                self.assertEqual(1, blocks_in(target / name), name)
+                self.assertEqual(1, (target / name).read_text(encoding="utf-8").count(AGENTS_BLOCK_END), name)
+            self.assertTrue(claude.read_text(encoding="utf-8").startswith("# 팀 규칙\n\n- 이 줄은 남는다\n"))
+            record = self.record(target)
+            self.assertEqual(["codex", "claude", "antigravity", "gemini"], record["agents"])
+            self.assertEqual(["codex", "claude", "antigravity", "gemini"], again.agents)
+            for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+                block = "\n".join(block_lines(target / name))
+                self.assertEqual(content_hash(block), record["blocks"][name], name)
+
+    def test_unknown_agent_fails_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "game"
+            with self.assertRaisesRegex(ValueError, "choose from codex, claude, antigravity, gemini"):
+                run_bootstrap(target, "my-game", "My Game", "Godot", ["Windows"], "RPG", agents="codex,cursor")
+            self.assertFalse(target.exists())
+
+    def test_upgrade_refreshes_the_recorded_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            release = make_release(temp / "release", "9.9.0")
+            target, _ = self.install(temp, release, agents="claude,gemini")
+            gemini = target / "GEMINI.md"
+            append_line(gemini, "\n- 블록 밖 메모")
+            template = release / "templates/CLAUDE_BLOCK.template.md"
+            template.write_text(
+                template.read_text(encoding="utf-8").replace("## GamePlanner", "## GamePlanner (9.9.1)"),
+                encoding="utf-8",
+            )
+            set_version(release, "9.9.1")
+            outcome = run_upgrade(target, repo_root=release)
+            self.assertIn("## GamePlanner (9.9.1)", (target / "CLAUDE.md").read_text(encoding="utf-8"))
+            self.assertIn("- 블록 밖 메모", gemini.read_text(encoding="utf-8"))
+            self.assertEqual(["claude", "gemini"], outcome.agents)
+            record = self.record(target)
+            self.assertEqual(["claude", "gemini"], record["agents"])
+            claude_block = "\n".join(block_lines(target / "CLAUDE.md"))
+            self.assertEqual(content_hash(claude_block), record["blocks"]["CLAUDE.md"])
+            self.assertEqual([], run_upgrade(target, repo_root=release).changes)
+
+    def test_upgrade_keeps_a_hand_edited_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            release = make_release(temp / "release", "9.9.0")
+            target, _ = self.install(temp, release, agents="claude")
+            claude = target / "CLAUDE.md"
+            edited = claude.read_text(encoding="utf-8").replace("@AGENTS.md", "@AGENTS.md\n- 우리 메모")
+            claude.write_text(edited, encoding="utf-8")
+            template = release / "templates/CLAUDE_BLOCK.template.md"
+            template.write_text(template.read_text(encoding="utf-8").replace("## GamePlanner", "## GP"), encoding="utf-8")
+            outcome = run_upgrade(target, repo_root=release)
+            self.assertIn("- 우리 메모", claude.read_text(encoding="utf-8"))
+            self.assertIn("CLAUDE.md (GamePlanner block)", [relative for relative, _ in outcome.kept])
+
+    def test_upgrade_with_agents_adds_a_block_and_rewrites_the_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            target, _ = self.install(temp)
+            planned = run_upgrade(target, agents="codex,claude", dry_run=True)
+            self.assertFalse((target / "CLAUDE.md").exists())
+            self.assertIn("CLAUDE.md", [item.relative for item in planned.changes])
+            self.assertEqual((["codex"], ["codex", "claude"]), (planned.previous_agents, planned.agents))
+
+            run_upgrade(target, agents="codex,claude")
+            self.assertIn("@AGENTS.md", block_lines(target / "CLAUDE.md"))
+            record = self.record(target)
+            self.assertEqual(["codex", "claude"], record["agents"])
+            self.assertIn("CLAUDE.md", record["blocks"])
+            self.assertEqual([], run_upgrade(target).changes)
+
+    def test_upgrade_leaves_the_block_of_a_dropped_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            target, _ = self.install(temp, agents="codex,claude,gemini")
+            before = (target / "CLAUDE.md").read_bytes()
+            outcome = run_upgrade(target, agents="codex,gemini")
+            self.assertEqual(before, (target / "CLAUDE.md").read_bytes())
+            record = self.record(target)
+            self.assertEqual(["codex", "gemini"], record["agents"])
+            self.assertNotIn("CLAUDE.md", record["blocks"])
+            self.assertIn("GEMINI.md", record["blocks"])
+            self.assertTrue(any("CLAUDE.md" in notice and "no longer managed" in notice for notice in outcome.notices))
+
+    def test_upgrade_of_a_record_without_agents_means_codex(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target, _ = self.install(Path(temp))
+            path = target / ".game-planner/install.json"
+            record = self.record(target)
+            del record["agents"]
+            write_json(path, record)
+            outcome = run_upgrade(target)
+            self.assertEqual(["codex"], outcome.agents)
+            self.assertFalse((target / "CLAUDE.md").exists())
+            self.assertEqual(["codex"], self.record(target)["agents"])
+
+    def test_upgrade_rejects_an_unknown_agent(self) -> None:
+        from scripts.bootstrap_project import UpgradeError
+
+        with tempfile.TemporaryDirectory() as temp:
+            target, _ = self.install(Path(temp))
+            with self.assertRaisesRegex(UpgradeError, "choose from"):
+                run_upgrade(target, agents="claude-code")
+
+    def test_agents_block_keeps_the_foundation_skill_and_the_read_it_yourself_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target, _ = self.install(Path(temp))
+            lines = block_lines(target / "AGENTS.md")
+            self.assertTrue(any(".agents/skills/my-game-foundation/SKILL.md" in line for line in lines))
+            self.assertIn(OWN_LINE_RULE, lines)
+            self.assertIn("python .game-planner/tools/gp.py status", "\n".join(lines))
+
+    def test_agents_block_template_names_no_tool(self) -> None:
+        text = (REPO_ROOT / "templates/AGENTS_BLOCK.template.md").read_text(encoding="utf-8")
+        for word in TOOL_SPECIFIC_WORDS:
+            self.assertNotIn(word, text)
+        self.assertIn(OWN_LINE_RULE, text.splitlines())
 
 
 if __name__ == "__main__":

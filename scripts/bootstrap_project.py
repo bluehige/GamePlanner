@@ -30,6 +30,7 @@ try:
         read_install_record,
         use_utf8_output,
     )
+    from .tool_adapters import guidance_block, load_tool_data, parse_agents, tool_ids
 except ImportError:
     sys.dont_write_bytecode = True
     _HERE = str(Path(__file__).resolve().parent)
@@ -48,6 +49,7 @@ except ImportError:
         read_install_record,
         use_utf8_output,
     )
+    from tool_adapters import guidance_block, load_tool_data, parse_agents, tool_ids  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = REPO_ROOT / "templates"
@@ -86,7 +88,7 @@ GITATTRIBUTES_BLOCK = "\n".join(
 )
 USER_FILES_NOTE = (
     "User files (contracts, docs/foundation, the project skill, wiki records, "
-    "AGENTS.md outside the block) were not touched."
+    "AGENTS.md and the other guidance files outside the GamePlanner block) were not touched."
 )
 
 
@@ -175,6 +177,7 @@ class InstallSet:
     wiki_schema: str | None
     documents: dict[str, tuple[str, str]]
     templates: dict[str, str]
+    replacements: dict[str, str] = field(default_factory=dict)
 
 
 def fill(text: str, replacements: dict[str, str]) -> str:
@@ -275,7 +278,65 @@ def build_install_set(
         wiki_schema=as_installed(fill(schema_template, replacements)) if schema_template is not None else None,
         documents=documents,
         templates=templates,
+        replacements=replacements,
     )
+
+
+# Agent tools and their guidance blocks --------------------------------------------
+
+
+def resolve_agents(value: str | list[str] | None, data: dict[str, Any]) -> list[str]:
+    """Turn an --agents value (comma text or a list of ids) into tool ids in their declared order.
+
+    None means the default (codex). Unknown names raise ValueError naming the valid ids.
+    """
+    if value is not None and not isinstance(value, str):
+        value = ",".join(value)
+    return parse_agents(value, data)
+
+
+def recorded_agents(record: dict[str, Any] | None, data: dict[str, Any]) -> list[str]:
+    """The agent tools an install record names. Records written before --agents existed mean codex."""
+    value = (record or {}).get("agents")
+    if value is None:
+        return parse_agents(None, data)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{INSTALL_RECORD} has an invalid agents value: {value!r}")
+    return parse_agents(",".join(value), data)
+
+
+def guidance_targets(
+    install: InstallSet, data: dict[str, Any], agents: list[str]
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Return ([(file, block)], problems) for one run.
+
+    The AGENTS.md block always comes first; it is the canonical guidance. Each chosen tool whose
+    adapter data names a guidance block adds that file with its template rendered.
+    """
+    targets: list[tuple[str, str]] = []
+    problems: list[str] = []
+    if install.block is not None:
+        targets.append((AGENTS_FILE, install.block))
+    for tool in agents:
+        spec = guidance_block(data, tool)
+        if spec is None or any(relative == spec["file"] for relative, _ in targets):
+            continue
+        template = install.templates.get(spec["template"])
+        if template is None:
+            problems.append(f"templates/{spec['template']} is missing from GamePlanner; {spec['file']} got no block")
+            continue
+        targets.append((spec["file"], fill(template, install.replacements).strip()))
+    return targets, problems
+
+
+def block_owners(data: dict[str, Any]) -> dict[str, list[str]]:
+    """Guidance file -> the tool ids whose guidance block lives in it."""
+    owners: dict[str, list[str]] = {}
+    for tool in tool_ids(data):
+        spec = guidance_block(data, tool)
+        if spec is not None:
+            owners.setdefault(spec["file"], []).append(tool)
+    return owners
 
 
 def valid_slug(value: str) -> bool:
@@ -525,6 +586,8 @@ class Outcome:
     missing_documents: list[str] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     summary: str = ""
+    agents: list[str] = field(default_factory=list)
+    previous_agents: list[str] | None = None
 
 
 def finish(outcome: Outcome, changes: Changes, backup: bool) -> Outcome:
@@ -554,15 +617,31 @@ def run_bootstrap(
     *,
     dry_run: bool = False,
     gitattributes: bool = False,
+    agents: str | list[str] | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> Outcome:
+    """Install GamePlanner into target. `agents` raises ValueError when it names an unknown tool."""
     target = target.resolve()
     outcome = Outcome(target=target, dry_run=dry_run)
     changes = Changes(target)
+    tool_data = load_tool_data(repo_root)
+    chosen = resolve_agents(agents, tool_data)
     config_existed = (target / CONFIG_FILE).is_file()
     old_record, record_error = read_install_record(target)
     if record_error:
         outcome.notices.append(f"{record_error}; the install record was left as it is")
+    # A plain re-run keeps the tools an earlier install chose and adds the ones chosen now.
+    effective = chosen
+    if old_record is not None and config_existed and not force:
+        try:
+            earlier = recorded_agents(old_record, tool_data)
+        except ValueError as exc:
+            earlier = []
+            outcome.notices.append(f"{exc}; only --agents was used")
+        effective = [tool for tool in tool_ids(tool_data) if tool in chosen or tool in earlier]
+        if effective != earlier:
+            outcome.previous_agents = earlier
+    outcome.agents = effective
 
     source_plan = None
     plan_entry = None
@@ -589,8 +668,10 @@ def run_bootstrap(
 
     config = build_config(slug, game_title, engine, platforms, genre, source_plan, install_skills, repo_root)
     config_written = changes.write(CONFIG_FILE, dump_json(config), force)
-    if install.block is not None:
-        changes.block(AGENTS_FILE, install.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, force)
+    guidance, problems = guidance_targets(install, tool_data, effective)
+    outcome.notices.extend(problems)
+    for relative, block in guidance:
+        changes.block(relative, block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, force)
 
     next_action = f"Run 02 INTAKE on {source_plan}." if source_plan else "Complete the Game Contract."
     initial_files = {
@@ -612,7 +693,7 @@ def run_bootstrap(
 
     record = bootstrap_record(
         target, changes, install, old_record, record_error, config_existed, force,
-        plan_entry if config_written else None, repo_root,
+        plan_entry if config_written else None, repo_root, guidance, effective,
     )
     if record is not None:
         changes.put(INSTALL_RECORD, dump_json(record), note="install record")
@@ -634,6 +715,8 @@ def bootstrap_record(
     force: bool,
     plan_entry: dict[str, Any] | None,
     repo_root: Path,
+    guidance: list[tuple[str, str]],
+    agents: list[str],
 ) -> dict[str, Any] | None:
     """Return the install record to write, or None to leave it alone.
 
@@ -658,14 +741,14 @@ def bootstrap_record(
         if value is not None:
             managed[relative] = value
     blocks = {}
-    if install.block is not None:
-        current_block = extract_block(read_keep_newlines(target / AGENTS_FILE) or "")
+    for relative, block in guidance:
+        current_block = extract_block(read_keep_newlines(target / relative) or "")
         value = entry(
-            AGENTS_FILE, content_hash(install.block), "blocks",
+            relative, content_hash(block), "blocks",
             content_hash(current_block) if current_block is not None else None,
         )
         if value is not None:
-            blocks[AGENTS_FILE] = value
+            blocks[relative] = value
     wiki_schema = {}
     if install.wiki_schema is not None:
         value = entry(WIKI_SCHEMA, content_hash(install.wiki_schema), "wiki_schema", file_hash(target / WIKI_SCHEMA))
@@ -680,7 +763,9 @@ def bootstrap_record(
 
     if keep_old:
         record = dict(old_record)
-        record.update(managed=managed, blocks=blocks, wiki_schema=wiki_schema, document_templates=documents)
+        record.update(
+            agents=agents, managed=managed, blocks=blocks, wiki_schema=wiki_schema, document_templates=documents
+        )
         return record
     return {
         "record_version": INSTALL_RECORD_VERSION,
@@ -689,6 +774,7 @@ def bootstrap_record(
         "installed_at": now_text(),
         "installed_by": "bootstrap_project.py --force" if force else "bootstrap_project.py",
         "hash_method": HASH_METHOD,
+        "agents": agents,
         "managed": managed,
         "blocks": blocks,
         "wiki_schema": wiki_schema,
@@ -710,11 +796,12 @@ def bootstrap(
     *,
     dry_run: bool = False,
     gitattributes: bool = False,
+    agents: str | list[str] | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> tuple[list[Path], list[Path]]:
     outcome = run_bootstrap(
         target, slug, game_title, engine, platforms, genre, force, plan, install_skills,
-        dry_run=dry_run, gitattributes=gitattributes, repo_root=repo_root,
+        dry_run=dry_run, gitattributes=gitattributes, agents=agents, repo_root=repo_root,
     )
     return outcome.created, outcome.skipped
 
@@ -734,10 +821,16 @@ def run_upgrade(
     *,
     dry_run: bool = False,
     gitattributes: bool = False,
+    agents: str | list[str] | None = None,
     baseline_ref: str = LEGACY_BASELINE_REF,
     repo_root: Path = REPO_ROOT,
 ) -> Outcome:
-    """Refresh managed files, merge config.json, and leave user files alone."""
+    """Refresh managed files, merge config.json, and leave user files alone.
+
+    The guidance blocks follow the agent tools in the install record (codex when the record has
+    none). `agents` replaces that list: blocks for added tools are created, and blocks of tools
+    left out stay in their files but are no longer managed.
+    """
     target = target.resolve()
     outcome = Outcome(target=target, dry_run=dry_run)
     try:
@@ -754,6 +847,14 @@ def run_upgrade(
     slug = config.get("project_slug")
     if not isinstance(slug, str) or not valid_slug(slug):
         raise UpgradeError(f"{CONFIG_FILE} has no valid project_slug")
+    try:
+        tool_data = load_tool_data(repo_root)
+        recorded = recorded_agents(old_record, tool_data)
+        chosen = recorded if agents is None else resolve_agents(agents, tool_data)
+    except ValueError as exc:
+        raise UpgradeError(str(exc)) from None
+    outcome.agents = chosen
+    outcome.previous_agents = recorded
 
     state = config.get("state") if isinstance(config.get("state"), dict) else {}
     source_plan = state.get("source_plan") if isinstance(state.get("source_plan"), str) else None
@@ -851,22 +952,34 @@ def run_upgrade(
             record_schema[WIKI_SCHEMA] = value
 
     record_blocks: dict[str, str] = {}
-    if new.block is not None:
-        existing = read_keep_newlines(target / AGENTS_FILE)
+    guidance, problems = guidance_targets(new, tool_data, chosen)
+    outcome.notices.extend(problems)
+    for relative, block in guidance:
+        existing = read_keep_newlines(target / relative)
         current_block = extract_block(existing) if existing is not None else None
-        new_hash = content_hash(new.block)
+        new_hash = content_hash(block)
         if current_block is None:
-            changes.block(AGENTS_FILE, new.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=False)
-            record_blocks[AGENTS_FILE] = new_hash
+            changes.block(relative, block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=False)
+            record_blocks[relative] = new_hash
         else:
             value = judge(
-                AGENTS_FILE, new.block, original_blocks.get(AGENTS_FILE), content_hash(current_block),
-                label=f"{AGENTS_FILE} (GamePlanner block)",
+                relative, block, original_blocks.get(relative), content_hash(current_block),
+                label=f"{relative} (GamePlanner block)",
             )
             if content_hash(current_block) != new_hash and value == new_hash:
-                changes.block(AGENTS_FILE, new.block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=True)
+                changes.block(relative, block, AGENTS_BLOCK_START, AGENTS_BLOCK_END, replace=True)
             if value is not None:
-                record_blocks[AGENTS_FILE] = value
+                record_blocks[relative] = value
+    # Blocks of tools that left --agents stay where they are; GamePlanner just stops managing them.
+    owners = block_owners(tool_data)
+    for relative in sorted(set(original_blocks) - {relative for relative, _ in guidance}):
+        if extract_block(read_keep_newlines(target / relative) or "") is None:
+            continue
+        tools = ", ".join(owners.get(relative, [])) or "no chosen tool"
+        outcome.notices.append(
+            f"{relative} keeps its GamePlanner block, but it is no longer managed ({tools} not in --agents); "
+            "it was left in place, edit or remove it by hand"
+        )
 
     fresh = build_config(slug, game_title, engine, platforms, genre, source_plan, install_skills, repo_root)
     merged, changed_keys = merge_config(config, fresh)
@@ -906,6 +1019,7 @@ def run_upgrade(
         "installed_at": now_text(),
         "installed_by": "bootstrap_project.py --upgrade",
         "hash_method": HASH_METHOD,
+        "agents": chosen,
         "managed": record_managed,
         "blocks": record_blocks,
         "wiki_schema": record_schema,
@@ -917,7 +1031,9 @@ def run_upgrade(
             "judged_by": judged_by,
         },
     }
-    compared = ("game_planner_version", "source", "managed", "blocks", "wiki_schema", "document_templates", "plan")
+    compared = (
+        "game_planner_version", "source", "agents", "managed", "blocks", "wiki_schema", "document_templates", "plan",
+    )
     if changes.items or old_record is None or any(record.get(key) != old_record.get(key) for key in compared):
         changes.put(INSTALL_RECORD, dump_json(record), note="install record")
 
@@ -948,10 +1064,18 @@ def print_backup(outcome: Outcome) -> None:
         print(f"  {relative}")
 
 
+def agents_line(outcome: Outcome) -> str:
+    now = ", ".join(outcome.agents)
+    if outcome.previous_agents is None or outcome.previous_agents == outcome.agents:
+        return f"Agents: {now}"
+    return f"Agents: {', '.join(outcome.previous_agents) or '(none)'} -> {now}"
+
+
 def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
     verb = "would be written" if outcome.dry_run else "written"
     title = "dry run" if outcome.dry_run else "complete"
     print(f"GamePlanner bootstrap {title}: {len(outcome.created)} {verb}, {len(outcome.skipped)} skipped")
+    print(agents_line(outcome))
     for item in outcome.changes:
         print(f"+ {item.relative}")
     print_backup(outcome)
@@ -971,6 +1095,7 @@ def print_bootstrap(outcome: Outcome, plan_given: bool) -> None:
 def print_upgrade(outcome: Outcome) -> None:
     title = "GamePlanner upgrade dry run" if outcome.dry_run else "GamePlanner upgrade"
     print(f"{title}: {outcome.summary}")
+    print(agents_line(outcome))
     print_backup(outcome)
     for item in outcome.changes:
         print(f"{'~' if item.existed else '+'} {item.relative} ({item.note})")
@@ -1037,6 +1162,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="add a block to the target .gitattributes that keeps GamePlanner files LF",
     )
+    parser.add_argument(
+        "--agents",
+        default=None,
+        help="comma-separated agent tools to write guidance for (default: codex); "
+        "with --upgrade it replaces the tools in the install record",
+    )
     args = parser.parse_args(argv)
 
     if args.upgrade:
@@ -1056,7 +1187,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         try:
-            outcome = run_upgrade(args.target, dry_run=args.dry_run, gitattributes=args.gitattributes)
+            outcome = run_upgrade(
+                args.target, dry_run=args.dry_run, gitattributes=args.gitattributes, agents=args.agents
+            )
         except UpgradeError as exc:
             print(f"GamePlanner upgrade FAILED: {exc}")
             return 2
@@ -1071,6 +1204,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan is not None and not args.plan.is_file():
         print(f"--plan file does not exist: {args.plan}")
         return 2
+    try:
+        agents = resolve_agents(args.agents, load_tool_data())
+    except ValueError as exc:
+        print(f"--agents: {exc}")
+        return 2
     title = args.title or args.slug.replace("-", " ").title()
     outcome = run_bootstrap(
         args.target,
@@ -1084,6 +1222,7 @@ def main(argv: list[str] | None = None) -> int:
         args.install_skills,
         dry_run=args.dry_run,
         gitattributes=args.gitattributes,
+        agents=agents,
     )
     print_bootstrap(outcome, args.plan is not None)
     return 0
