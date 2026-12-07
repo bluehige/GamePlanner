@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-07
 
+- 진입 스킬 `game-planner` 추가(`entry/game-planner/`): Claude Code, Codex, Antigravity, Gemini CLI 어느 도구에서 시작해도 상태 화면 → 경로표 → 단계 문서 하나로 들어가는 스킬 하나. 번호 스킬 20개의 본문(`stages/NN.md`), 템플릿, `gp.py` 사본을 함께 싣고 모두 `scripts/generate.py`가 생성
+- 진입 스킬의 `scripts/status.py`: 작업 폴더와 그 위, 없으면 아래 3단계까지 프로젝트를 찾아 상태를 표시. 프로젝트 안의 코드는 실행하지 않고 설치 기록과 설정 파일만 읽음. 프로젝트 설치본이나 스킬 사본이 낡았으면 갱신 명령을 안내
+- `scripts/install_user.py` 추가: 진입 스킬을 도구별 사용자 스킬 폴더에(또는 `--project`로 프로젝트 범위에) 설치. 설치 기록으로 손댄 파일과 다른 곳에서 깐 폴더를 구분해 `--force` 없이는 덮어쓰지 않음. `--update`, `--status`, `--dry-run` 지원. 도구 설정 파일은 건드리지 않음
+- `bootstrap_project.py --agents codex,claude,antigravity,gemini` 추가(기본 `codex`, 이전과 같은 결과): `AGENTS.md` 블록이 정본이고, `AGENTS.md`를 직접 읽지 않는 도구에는 `@AGENTS.md`를 불러오는 짧은 블록을 `CLAUDE.md`·`GEMINI.md`에 추가. 고른 값은 설치 기록에 남고 `--upgrade --agents <값>`으로 바꿈
+- `00-game-production-router`를 경로표 하나로 재작성: 요청 유형 9행 × 규모 3열(`lite`, `standard`, `full`), 칸마다 읽을 단계·남길 산출물·관문. 요청마다 읽던 문서 7종을 상태 화면 하나와 단계 문서 하나로 줄이고, 하드 게이트는 규모와 무관하게 유지
+- `gp.py status`가 설치 상태 뒤에 프로젝트 상태(단계, 계약, 기획서, 규모, `UNSET` 검증 명령)와 고른 도구, 안내 블록 상태를 표시
+- 도구 대응 자료 `adapters/tools.json` 추가: 도구마다 다른 사실(안내 파일, 스킬 폴더, 헤드리스 명령 등)을 한곳에 두고 `docs/08_TOOL_ADAPTERS.md`를 생성
+- `scripts/generate.py` 추가: 생성물을 만들고 `--check`로 원본과 어긋났는지 검사
+- 저장소 검증에 진입 스킬 검사와 도구 이름 검사 추가: 스킬 본문과 템플릿에 도구 이름이나 도구 전용 경로가 들어가면 실패(`CLAUDE.md`·`GEMINI.md` 블록 템플릿과 `external/UPSTREAMS.lock.json`에 등록된 저장소 이름은 예외)
 - `bootstrap_project.py --upgrade` 추가: 관리 파일은 설치 원본 그대로일 때만 새 버전으로 바꾸고, `config.json`은 키 단위로 병합하고, 사용자 문서는 쓰지 않음
 - 설치 기록 `.game-planner/install.json` 추가: 출처 커밋, 미커밋 여부, 버전, 관리 파일·`AGENTS.md` 블록·`.game-wiki/SCHEMA.md`의 해시, 기획서 해시와 수정 시각
 - 설치 기록이 없는 프로젝트는 `v0.2.0` 태그를 `git show`로 읽어 원본과 비교
