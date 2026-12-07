@@ -1,9 +1,19 @@
 # 00. 게임 제작 사용 순서
 
+## 시작: 상태 화면 → 경로표 → 단계 문서 하나
+
+모든 요청은 같은 세 걸음으로 시작한다.
+
+1. `python .game-planner/tools/gp.py status`로 상태 화면을 본다. 설치 상태 뒤에 현재 단계, 계약 상태, 기획서, `UNSET`으로 남은 검증 명령이 나온다.
+2. `00` 라우터의 경로표에서 요청 유형 행과 규모 열(`lite`, `standard`, `full`)로 칸 하나를 고른다. 규모는 이번 요청에서 말한 것, `config.json`의 `profile`(있을 때만), `standard` 순서로 정한다.
+3. 칸이 가리키는 단계 문서 하나부터 읽는다. 계약, Work Order, 사건 기록 같은 다른 문서는 칸이나 단계 문서가 요구할 때만 연다.
+
+아래 A~E는 `standard` 규모의 대표 순서다. 규모별 차이와 한 줄 버그 수정, 자산 일괄 제작, 밸런스 조정, 사고 대응 경로는 `00`의 경로표를 따른다.
+
 ## A. 새 게임 발굴
 
 ```text
-00 Router
+00 status → 경로표
 → 01 Idea Portfolio
 → 02 Foundation Grill
 → 03 Project Builder
@@ -19,7 +29,7 @@
 
 ```text
 bootstrap_project.py --plan <기획서>
-→ 00 Router
+→ 00 status → 경로표
 → 02 Foundation INTAKE
 → 03 Project Builder
 → 04 Prototype Gate          조건부
@@ -43,7 +53,7 @@ docs/foundation/source/기획서.md를 인수해서 Game Contract를 만들어 �
 ## B. 기능 제작 반복
 
 ```text
-00 Router
+00 status → 경로표
 → 17 Memory PREFLIGHT
 → 06 Work Order
 → 07 Change Impact
@@ -56,8 +66,10 @@ docs/foundation/source/기획서.md를 인수해서 Game Contract를 만들어 �
 
 ## C. 오류 수정
 
+원인이 분명한 `low` 한 줄 수정은 이 순서 대신 경로표의 "한 줄 버그 수정" 칸을 따른다(Work Order 없이 고치고, 같은 재현 절차로 확인한 증거를 한 줄 남긴다).
+
 ```text
-00 Router
+00 status → 경로표
 → 17 관련 사건·활성 규칙 조회
 → 06 버그 수정 Work Order
 → 13 Systematic Debugging
@@ -90,4 +102,4 @@ docs/foundation/source/기획서.md를 인수해서 Game Contract를 만들어 �
 
 ## 단계 생략 규칙
 
-단계를 생략할 때는 Route Packet에 이유와 위험을 기록한다. `15`는 완료 선언 전 생략할 수 없고, 중요한 결정·사건이 있었던 세션에서 `17`을 생략할 수 없다.
+단계를 생략할 때는 라우터의 경로 메모에 이유와 위험을 남긴다. `15`는 완료 선언 전 생략할 수 없고, 중요한 결정·사건이 있었던 세션에서 `17`을 생략할 수 없다.

@@ -330,7 +330,49 @@ def find_project_root(start: Path) -> Path | None:
     return None
 
 
+def show_project_state(root: Path) -> None:
+    """Print the project state from config.json as written. Never fails."""
+
+    def shown(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    missing = "(missing in config.json)"
+    try:
+        config = json.loads((root / CONFIG_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        print(f"Project state: no {CONFIG_FILE}; stage and contract status are unknown")
+        return
+    except (OSError, ValueError) as exc:
+        print(f"Project state: cannot read {CONFIG_FILE}: {exc}")
+        return
+    if not isinstance(config, dict):
+        print(f"Project state: {CONFIG_FILE} must contain a JSON object")
+        return
+    print(f"Project state: {CONFIG_FILE}")
+    state = config.get("state")
+    if not isinstance(state, dict):
+        state = {}
+        print(f"- state: {missing}")
+    for key, label in (("current_stage", "Current stage"), ("contract_status", "Contract status"),
+                       ("source_plan", "Source plan")):
+        print(f"- {label}: {shown(state[key]) if key in state else missing}")
+    print(f"- Profile: {shown(config['profile']) if 'profile' in config else '(not set)'}")
+    print(f"- Skills installed: {shown(config['skills_installed']) if 'skills_installed' in config else missing}")
+    commands = config.get("verification_commands")
+    if not isinstance(commands, dict):
+        print(f"- Verification commands: {missing}")
+    else:
+        unset = [name for name, value in commands.items() if value == "UNSET"]
+        print(f"- Verification commands still UNSET: {', '.join(unset) if unset else 'none'}")
+
+
 def show_status(root: Path) -> int:
+    code = show_install_record(root)
+    show_project_state(root)
+    return code
+
+
+def show_install_record(root: Path) -> int:
     record, error = read_install_record(root)
     if error:
         print(f"GamePlanner status FAILED: {error}")
@@ -395,7 +437,9 @@ def main(argv: list[str] | None = None) -> int:
     use_utf8_output()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    status = commands.add_parser("status", help="show the install record and point at managed files edited by hand")
+    status = commands.add_parser(
+        "status", help="show the install record, managed files edited by hand, and the project state from config.json",
+    )
     status.add_argument(
         "--root", type=Path, default=None,
         help="game repository root (default: the nearest folder with .game-planner/ at or above the current folder)",

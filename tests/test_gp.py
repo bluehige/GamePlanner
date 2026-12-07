@@ -113,12 +113,69 @@ class InstallRecordTests(unittest.TestCase):
             self.assertEqual(1, code, out)
             self.assertIn("--upgrade", out)
 
+    def test_status_shows_the_project_state_after_the_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = install(Path(temp))
+            config_path = target / gp.CONFIG_FILE
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["state"]["current_stage"] = "06"
+            config["state"]["contract_status"] = "approved"
+            config["state"]["source_plan"] = "docs/foundation/source/기획서.md"
+            config["verification_commands"]["build"] = "godot --headless --export-release"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertLess(out.index("match the record"), out.index("Project state"))
+            for line in (
+                "- Current stage: 06",
+                "- Contract status: approved",
+                "- Source plan: docs/foundation/source/기획서.md",
+                "- Profile: (not set)",
+                "- Skills installed: false",
+                "- Verification commands still UNSET: test, run",
+            ):
+                self.assertIn(line, out)
+
+    def test_status_survives_a_missing_broken_or_partial_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            target = install(Path(temp))
+            config_path = target / gp.CONFIG_FILE
+            config_path.write_text('{"state": {"current_stage": "02"}, "verification_commands": {}}', encoding="utf-8")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertIn("- Current stage: 02", out)
+            self.assertIn("- Contract status: (missing in config.json)", out)
+            self.assertIn("- Skills installed: (missing in config.json)", out)
+            self.assertIn("- Verification commands still UNSET: none", out)
+
+            config_path.write_text("{not json", encoding="utf-8")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertIn("cannot read .game-planner/config.json", out)
+
+            config_path.write_text("[]", encoding="utf-8")
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertIn("must contain a JSON object", out)
+
+            config_path.unlink()
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(0, code, out)
+            self.assertIn("Project state: no .game-planner/config.json", out)
+
+            (target / gp.INSTALL_RECORD).unlink()
+            code, out = call(gp.main, "status", "--root", str(target))
+            self.assertEqual(1, code, out)
+            self.assertIn("--upgrade", out)
+            self.assertIn("Project state: no .game-planner/config.json", out)
+
     def test_copied_gp_finds_the_project_from_a_subfolder(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             target = install(Path(temp))
             code, out = run_python(target / ".game-planner/tools/gp.py", "status", cwd=target / "docs")
             self.assertEqual(0, code, out)
             self.assertIn("GamePlanner install record", out)
+            self.assertIn("- Current stage: 02", out)
 
 
 class EntryToolTests(unittest.TestCase):
