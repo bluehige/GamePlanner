@@ -272,7 +272,7 @@
           "source": "실측"
         },
         "measured_entry": {
-          "value": "`~/.gemini/config/skills/game-planner`가 `skills.json`에 등록하지 않아도 `/skills` 목록에 한 번 나온다. \"이 게임 버그 고쳐 줘\" 요청에 프로젝트 폴더·상위 폴더 세션 모두 `SKILL.md` → 상태 화면 → `한 줄 버그 수정` × `standard` 칸 → 단계 문서 `15` 하나 순이었다. 상위 폴더에서는 상태 화면이 아래쪽 프로젝트를 찾았다(종료 코드 0). 프로젝트 폴더 세션은 `AGENTS.md` 블록대로 프로젝트의 `gp.py status`를 먼저 실행하고 스킬의 상태 화면도 실행했다. 고른 칸은 마지막 답에만 적었다.",
+          "value": "`~/.gemini/config/skills/game-planner`가 `skills.json`에 등록하지 않아도 `/skills` 목록에 한 번 나온다. \"이 게임 버그 고쳐 줘\" 요청에 프로젝트 폴더·상위 폴더 세션 모두 `SKILL.md` → 상태 화면 → `한 줄 버그 수정` × `standard` 칸 → 단계 문서 `15` 하나 순이었다. 상위 폴더에서는 상태 화면이 아래쪽 프로젝트를 찾았다(종료 코드 0). 프로젝트 폴더 세션은 `AGENTS.md` 블록대로 프로젝트의 `gp.py status`를 먼저 실행하고 스킬의 상태 화면도 실행했다(둘 다 종료 코드 0). 고른 칸은 마지막 답에만 적었다.",
           "checked": "2026-12-07",
           "version": "1.5.22",
           "source": "실측"
