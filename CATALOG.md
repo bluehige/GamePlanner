@@ -25,7 +25,7 @@
 
 ## 시작하는 법
 
-모든 요청은 `00`에서 시작한다. `python .game-planner/tools/gp.py status`로 상태 화면을 보고, `00`의 경로표에서 요청 유형과 규모(`lite`, `standard`, `full`)로 칸 하나를 고른 뒤, 그 칸의 단계 문서 하나부터 읽는다. 다른 문서는 칸이나 단계 문서가 요구할 때만 연다.
+모든 요청은 진입 스킬 `game-planner`에서 시작한다(번호 스킬 사본을 쓰는 프로젝트에서는 `00`이 같은 경로표다). 상태 화면을 보고(진입 스킬의 `scripts/status.py`, 프로젝트 안에서는 `python .game-planner/tools/gp.py status`), 경로표에서 요청 유형과 규모(`lite`, `standard`, `full`)로 칸 하나를 고른 뒤, 그 칸의 단계 문서 하나부터 읽는다. 다른 문서는 칸이나 단계 문서가 요구할 때만 연다.
 
 ## 반복 루프
 

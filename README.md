@@ -2,7 +2,17 @@
 
 AI와 함께 게임을 만들 때 필요한 **기획 전 검증, 작업 계약, 변경 영향 분석, 제작, 검수, 플레이테스트, 장기 기억, 출시 판단**을 하나의 순서로 묶은 게임 제작 Agent Skill 스택입니다.
 
-이 저장소의 번호는 폴더 정렬용이 아니라 **게임 제작 생명주기의 기본 순서**입니다. 모든 단계를 매번 실행하는 것은 아니며, `00-game-production-router`가 현재 작업에 필요한 최소 스킬만 선택합니다. `17-game-dev-memory`처럼 세션 전후에 재진입하는 교차 단계는 번호 위치와 별개로 필요한 시점에 삽입됩니다.
+이 저장소의 번호는 폴더 정렬용이 아니라 **게임 제작 생명주기의 기본 순서**입니다. 모든 단계를 매번 실행하는 것은 아니며, 진입 스킬 `game-planner`의 경로표(번호 스킬로는 `00-game-production-router`)가 현재 작업에 필요한 최소 단계만 고릅니다. `17-game-dev-memory`처럼 세션 전후에 재진입하는 교차 단계는 번호 위치와 별개로 필요한 시점에 삽입됩니다.
+
+## 어느 도구에서 시작해도 같은 입구
+
+Claude Code, Codex, Antigravity, Gemini CLI 가운데 무엇으로 시작해도 같은 세 걸음으로 들어갑니다.
+
+1. 진입 스킬 `game-planner` 하나가 게임 제작 요청을 받습니다.
+2. 상태 화면으로 프로젝트의 현재 단계, 계약 상태, 설치 상태를 봅니다.
+3. 경로표에서 요청 유형과 규모(`lite`, `standard`, `full`)로 칸 하나를 고르고, 그 칸이 가리키는 단계 문서만 읽습니다.
+
+스킬 본문과 템플릿에는 도구 이름을 쓰지 않습니다. 도구마다 다른 사실(안내 파일, 스킬 폴더, 헤드리스 명령)은 `adapters/tools.json` 한곳에 두고, 표와 실측 기록은 [`docs/08_TOOL_ADAPTERS.md`](docs/08_TOOL_ADAPTERS.md)에 있습니다.
 
 ## 기본 제작 흐름
 
@@ -43,24 +53,40 @@ AI와 함께 게임을 만들 때 필요한 **기획 전 검증, 작업 계약, 
 
 ## 설치
 
-Codex 또는 호환 Agent Skill 환경에서 이 저장소를 설치하거나, 필요한 스킬 폴더만 프로젝트의 `.agents/skills/` 아래에 배치합니다.
+Python 3.10 이상과 Git이 있으면 됩니다. 외부 패키지는 쓰지 않습니다.
+
+### 1. 저장소 받기
 
 ```bash
 git clone https://github.com/bluehige/GamePlanner.git
 cd GamePlanner
-python scripts/validate_repository.py
-python -m unittest discover -s tests -v
 ```
 
-새 게임 프로젝트에 기본 문서와 게임 전용 기획 스킬을 생성하려면 다음을 실행합니다.
+### 2. 진입 스킬 깔기 (PC마다 한 번)
+
+```bash
+python scripts/install_user.py --agents codex,claude,antigravity,gemini
+```
+
+- `--agents`에는 쓰는 도구만 쉼표로 적습니다(기본값 `codex`).
+- 고른 도구마다 사용자 범위 스킬 폴더에 `game-planner/` 폴더 하나를 만듭니다. 도구의 설정 파일은 건드리지 않습니다.
+- 먼저 보려면 `--dry-run`, 깔린 사본을 보려면 `--status`, 저장소를 갱신한 뒤에는 `--update`를 씁니다.
+- 손댄 사본이나 다른 곳에서 깐 같은 이름의 폴더는 `--force` 없이는 덮어쓰지 않습니다.
+
+자세한 내용은 [`docs/02_INSTALLATION.md`](docs/02_INSTALLATION.md)를 참고합니다.
+
+### 3. 게임 프로젝트에 설치하기 (게임마다 한 번)
 
 ```bash
 python scripts/bootstrap_project.py ../MyGame \
   --slug my-game \
   --engine "Godot 4.5" \
   --platform "Windows" \
-  --genre "Strategy Simulation"
+  --genre "Strategy Simulation" \
+  --agents codex,claude
 ```
+
+부트스트랩은 검증 스크립트·스키마·템플릿을 `.game-planner/`에 복사하고 프로젝트 `AGENTS.md`에 GamePlanner 블록을 추가합니다. `--agents`로 고른 도구가 `AGENTS.md`를 스스로 읽지 않으면 그 도구의 안내 파일(`CLAUDE.md`, `GEMINI.md`)에 `AGENTS.md`를 불러오는 짧은 블록을 더합니다.
 
 이미 작성한 기획서로 제작을 시작하려면 `--plan`을 추가합니다. 기획서가 프로젝트에 복사되고, Agent는 `02`의 `INTAKE` 모드로 기획서에 없는 결정만 질문한 뒤 Game Contract를 만듭니다.
 
@@ -68,7 +94,15 @@ python scripts/bootstrap_project.py ../MyGame \
 python scripts/bootstrap_project.py ../MyGame --slug my-game --engine "Godot 4.5" --plan ../기획서.md
 ```
 
-부트스트랩은 검증 스크립트·스키마·템플릿을 `.game-planner/`에 복사하고 프로젝트 `AGENTS.md`에 GamePlanner 블록을 추가합니다. 자세한 내용은 [`docs/03_PROJECT_BOOTSTRAP.md`](docs/03_PROJECT_BOOTSTRAP.md)를 참고합니다.
+GamePlanner를 갱신한 뒤에는 `--upgrade`로 프로젝트 설치본을 올립니다. 손댄 파일은 덮어쓰지 않고, 바꾸기 전 파일은 백업합니다. `--dry-run`을 붙이면 바뀔 내용만 보여 줍니다. 자세한 내용은 [`docs/03_PROJECT_BOOTSTRAP.md`](docs/03_PROJECT_BOOTSTRAP.md)를 참고합니다.
+
+### 4. 쓰기
+
+게임 폴더에서 쓰는 도구를 열고 평소처럼 요청합니다("이 버그 고쳐 줘", "이 기획서로 시작하자"). 진입 스킬이 상태 화면을 보고 경로를 정해 알린 뒤 작업합니다. 상태만 보려면 다음을 실행합니다.
+
+```bash
+python .game-planner/tools/gp.py status
+```
 
 ## 외부 스킬 연동
 
@@ -95,10 +129,12 @@ python scripts/install_upstreams.py --stage 08 --dry-run
 ## 저장소 구조
 
 ```text
-skills/       실제 사용 순서로 번호가 붙은 Agent Skills
+entry/        모든 도구의 입구가 되는 진입 스킬 game-planner (경로표, 단계 문서 사본, 상태 화면)
+skills/       실제 사용 순서로 번호가 붙은 Agent Skills (단계 문서의 원본)
+adapters/     도구마다 다른 사실을 모은 자료 (tools.json)
 templates/    게임 계약, 작업 계약, 사건, 플레이테스트, 출시 증거 템플릿
 schemas/      자동 검증용 JSON Schema
-scripts/      프로젝트 초기화와 저장소·위키·작업 계약 검증기
+scripts/      진입 스킬 설치, 프로젝트 초기화·갱신, 생성기, 저장소·위키·작업 계약 검증기
 external/     외부 스킬 버전 고정 정보와 연결 정책
 docs/         운용 규칙과 아키텍처
 examples/     최소 예제
@@ -111,6 +147,7 @@ tests/        표준 라이브러리 기반 검증 테스트
 
 ```bash
 python scripts/validate_repository.py
+python scripts/generate.py all --check
 python scripts/validate_work_order.py examples/tactical-dungeon/work-order.json
 python scripts/wiki_lint.py examples/tactical-dungeon/.game-wiki
 python scripts/install_upstreams.py --list

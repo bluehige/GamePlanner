@@ -22,6 +22,9 @@
 - 외부 스킬의 실질적 원문을 복사하지 않는다. 연결 정보는 `external/UPSTREAMS.lock.json`에 고정한다.
 - 외부 버전을 갱신할 때는 변경 내용을 읽고 어댑터 호환성을 다시 검토한다.
 - 검증 없이 `완료`, `수정됨`, `출시 가능`을 선언하지 않는다.
+- 스킬 본문(`skills/`, `entry/game-planner/SKILL.md`)과 템플릿에는 특정 도구의 이름이나 도구 전용 경로를 쓰지 않는다. 도구마다 다른 사실은 `adapters/tools.json`에 둔다. 도구별 안내 블록 템플릿만 예외다.
+- `skills/`, `templates/`, `scripts/gp.py`, `adapters/tools.json`, 버전을 바꾸면 `python scripts/generate.py all`로 생성물을 다시 만든다. `entry/game-planner/`의 `stages/`, `templates/`, `scripts/gp.py`, `VERSION`, `SKILL.md`의 생성 구간과 `docs/08_TOOL_ADAPTERS.md`는 손으로 고치지 않는다.
+- 진입 스킬 `entry/game-planner/SKILL.md`의 frontmatter에는 `name`과 `description`만 둔다.
 - 스킬 변경 후 `python scripts/validate_repository.py`와 전체 테스트를 실행한다.
 - 샘플 파일에 토큰, 개인 데이터, 비공개 저장소 내용, 저작권이 불명확한 자산을 넣지 않는다.
 
