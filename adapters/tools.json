@@ -1,0 +1,302 @@
+{
+  "schema_version": 1,
+  "description": "Tool adapter facts for GamePlanner. This file is the single place for tool-specific facts. docs/08_TOOL_ADAPTERS.md is generated from it by scripts/generate.py.",
+  "order": ["codex", "claude", "antigravity", "gemini"],
+  "tool_only_paths": [".claude/", ".codex/", ".gemini/", ".agent/"],
+  "shared_names": ["AGENTS.md", ".agents/"],
+  "facts": [
+    {"id": "guidance_project", "label": "안내 파일(프로젝트)"},
+    {"id": "guidance_global", "label": "안내 파일(전역)"},
+    {"id": "reads_agents_md", "label": "`AGENTS.md`를 스스로 읽는지"},
+    {"id": "skills_project", "label": "스킬 폴더(프로젝트)"},
+    {"id": "skills_user", "label": "스킬 폴더(사용자)"},
+    {"id": "parent_session", "label": "상위 폴더에서 시작한 세션에서 보이는지"},
+    {"id": "headless", "label": "헤드리스 실행(작업 폴더, 권한)"},
+    {"id": "write_scope", "label": "쓰기 허용 범위를 넓히는 법"},
+    {"id": "long_task_wait", "label": "긴 작업을 기다리는 법"},
+    {"id": "subagents", "label": "하위 에이전트에 맡기는 법"}
+  ],
+  "required_data": ["reads_agents_md", "skills_project", "skills_user"],
+  "tools": {
+    "codex": {
+      "name": "Codex",
+      "terms": ["Codex"],
+      "guidance_block": null,
+      "facts": {
+        "guidance_project": {
+          "value": "저장소 루트에서 작업 폴더까지 폴더마다 `AGENTS.md` 하나(`AGENTS.override.md`가 있으면 그것)를 이어 붙인다. 가까운 파일이 뒤에 와서 우선하고, 합산 한도는 기본 32 KiB(`project_doc_max_bytes`)다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/agent-configuration/agents-md"
+        },
+        "guidance_global": {
+          "value": "`~/.codex`의 `AGENTS.md`(`AGENTS.override.md` 우선)",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/agent-configuration/agents-md"
+        },
+        "reads_agents_md": {
+          "value": "예. `CLAUDE.md`는 읽지 않고, 다른 이름은 `project_doc_fallback_filenames`에 적어야 읽는다.",
+          "data": true,
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/agent-configuration/agents-md"
+        },
+        "skills_project": {
+          "value": "작업 폴더에서 저장소 루트까지 모든 폴더의 `.agents/skills`. 심볼릭 링크 폴더를 따라간다.",
+          "data": ".agents/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/build-skills"
+        },
+        "skills_user": {
+          "value": "`~/.agents/skills`(관리자용은 `/etc/codex/skills`). 옛 이름 `~/.codex/skills`는 문서 본문에 없고 메인테이너가 legacy라고 밝혔다.",
+          "data": "~/.agents/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/build-skills"
+        },
+        "parent_session": {
+          "value": "보이지 않는다. 안내 파일은 저장소 루트에서 작업 폴더까지만, 스킬은 작업 폴더에서 저장소 루트까지만 찾으므로 작업 폴더 아래의 프로젝트는 읽지 않는다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/agent-configuration/agents-md"
+        },
+        "headless": {
+          "value": "`codex exec -C <폴더>`. 권한은 `-s read-only|workspace-write|danger-full-access`(기본 read-only). 프롬프트는 인자로 주고, 생략하거나 `-`이면 stdin에서 읽는다. Git 저장소 밖에서는 `--skip-git-repo-check`가 필요하다. `--json`(JSONL), `-o <파일>`(마지막 메시지), `-m <모델>`.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/non-interactive-mode"
+        },
+        "write_scope": {
+          "value": "`-s workspace-write`(작업 폴더 쓰기) 또는 `-s danger-full-access`. 폐지된 `--full-auto` 대신 `--sandbox workspace-write`와 `--approve-for-me`를 쓴다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/non-interactive-mode"
+        },
+        "long_task_wait": {
+          "value": "미확인",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://learn.chatgpt.com/docs/non-interactive-mode"
+        },
+        "subagents": {
+          "value": "멀티 에이전트 기능(`multi_agent`, stable)이 있다. 맡기는 구체적인 방법은 미확인.",
+          "checked": "2026-11-30",
+          "version": "0.167.0",
+          "source": "실측"
+        }
+      }
+    },
+    "claude": {
+      "name": "Claude Code",
+      "terms": ["Claude Code", "Claude"],
+      "guidance_block": {"file": "CLAUDE.md", "template": "CLAUDE_BLOCK.template.md"},
+      "facts": {
+        "guidance_project": {
+          "value": "작업 폴더와 모든 상위 폴더의 `CLAUDE.md`와 `CLAUDE.local.md`를 루트에서 작업 폴더 순으로 이어 붙인다. 하위 폴더 것은 필요할 때 읽는다. 크기는 권장 200줄 이내.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/memory"
+        },
+        "guidance_global": {
+          "value": "`~/.claude/CLAUDE.md`",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/memory"
+        },
+        "reads_agents_md": {
+          "value": "작업 폴더나 그 위에 `CLAUDE.md`가 하나도 없을 때만 읽는다(2.1.277부터). `CLAUDE.md`가 있으면 그 안에 `@AGENTS.md` 불러오기를 둔다(중복 로드되지 않는다, 불러오기는 최대 4단계).",
+          "data": false,
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/memory"
+        },
+        "skills_project": {
+          "value": "시작 폴더에서 저장소 루트까지의 `.claude/skills`, 하위 폴더의 `.claude/skills`, `--add-dir` 폴더의 `.claude/skills`. `.agents/skills`는 문서에 없다.",
+          "data": ".claude/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/skills"
+        },
+        "skills_user": {
+          "value": "`~/.claude/skills`",
+          "data": "~/.claude/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/skills"
+        },
+        "parent_session": {
+          "value": "보인다(늦게). 하위 폴더의 `CLAUDE.md`와 `.claude/skills`는 시작할 때가 아니라 그 폴더의 파일을 처음 읽거나 고칠 때 로드한다(스킬은 2.1.257부터, `/add-dir`로 앞당길 수 있다).",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/skills"
+        },
+        "headless": {
+          "value": "`claude -p`. 작업 폴더 옵션이 없어 프로세스의 작업 폴더를 쓰고, 폴더는 `--add-dir`로 더한다. 권한은 `--permission-mode`와 `--allowedTools`로 정하며, 2.1.302부터는 지정하지 않으면 수동 승인 모드로 시작해 승인이 필요한 호출은 거부된다. `--bare`는 `CLAUDE.md`와 스킬을 읽지 않으므로 쓰지 않는다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/headless"
+        },
+        "write_scope": {
+          "value": "`--add-dir <폴더>`로 접근할 폴더를 더하고, `--permission-mode` 또는 `--allowedTools`로 허용할 동작을 정한다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/headless"
+        },
+        "long_task_wait": {
+          "value": "미확인",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/headless"
+        },
+        "subagents": {
+          "value": "서브에이전트(`.claude/agents`, `--agents`). Claude Code 전용 기능이다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://code.claude.com/docs/en/plugins"
+        }
+      }
+    },
+    "antigravity": {
+      "name": "Antigravity",
+      "terms": ["Antigravity", "agy"],
+      "guidance_block": null,
+      "facts": {
+        "guidance_project": {
+          "value": "작업 폴더에서 저장소 루트까지의 `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`(옛 `.agent/rules`도). `.agents/AGENTS.md`도 지원한다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/rules"
+        },
+        "guidance_global": {
+          "value": "`~/.gemini/GEMINI.md`, `~/.gemini/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/config/rules/*.md`. 둘 다 있을 때의 병합 순서는 미확인.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/rules"
+        },
+        "reads_agents_md": {
+          "value": "예. 작업 폴더에서 저장소 루트까지의 `AGENTS.md`를 읽는다.",
+          "data": true,
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/rules"
+        },
+        "skills_project": {
+          "value": "작업 폴더에서 저장소 루트까지의 `.agents/skills/<폴더>/SKILL.md`(옛 `.agent/skills`도).",
+          "data": ".agents/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/skills"
+        },
+        "skills_user": {
+          "value": "`~/.gemini/config/skills`. IDE는 옛 `~/.gemini/antigravity/skills`도, CLI는 `~/.gemini/antigravity-cli/skills`와 `~/.gemini/skills`도 읽는다(App은 읽지 않는다).",
+          "data": "~/.gemini/config/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/skills"
+        },
+        "parent_session": {
+          "value": "문서대로라면 보이지 않는다. 안내 파일과 스킬을 작업 폴더에서 저장소 루트 쪽으로만 찾는다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/rules"
+        },
+        "headless": {
+          "value": "`agy -p`. 출력은 `--output-format text|json|stream-json`, 권한은 `--mode accept-edits|auto|plan`과 `--dangerously-skip-permissions`, `--sandbox`(기본 꺼짐). 1.5.7부터 `-p`는 가능하면 auto 모드다. 작업 폴더 옵션은 문서에 없고 도움말(1.5.17)에 `--add-dir`이 있다. 승인할 수 없는 동작은 거절하고도 종료 코드 0으로 끝난다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/cli/headless"
+        },
+        "write_scope": {
+          "value": "도움말에 `--add-dir`, `--mode accept-edits|auto`, `--dangerously-skip-permissions`가 있다. `--add-dir`의 공식 설명과 쓰기가 그 폴더 안에 묶이는지는 미확인.",
+          "checked": "2026-11-30",
+          "version": "1.5.17",
+          "source": "실측"
+        },
+        "long_task_wait": {
+          "value": "`-p` 실행에 `--print-timeout` 옵션이 있다. 그 밖의 기다리는 법은 미확인.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://antigravity.google/docs/cli/headless"
+        },
+        "subagents": {
+          "value": "미확인",
+          "checked": "2026-11-30",
+          "version": "1.5.17",
+          "source": "실측"
+        }
+      }
+    },
+    "gemini": {
+      "name": "Gemini CLI",
+      "terms": ["Gemini CLI", "Gemini"],
+      "guidance_block": {"file": "GEMINI.md", "template": "GEMINI_BLOCK.template.md"},
+      "facts": {
+        "guidance_project": {
+          "value": "작업 폴더와 그 위 폴더의 `GEMINI.md`, 그리고 도구가 접근한 하위 폴더의 `GEMINI.md`(필요할 때)를 이어 붙인다. `@파일`로 다른 파일을 불러올 수 있다. 파일 이름은 `context.fileName`(문자열 또는 배열)으로 바꾼다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/gemini-md/"
+        },
+        "guidance_global": {
+          "value": "`~/.gemini/GEMINI.md`",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/gemini-md/"
+        },
+        "reads_agents_md": {
+          "value": "기본은 아니다. `context.fileName`에 더하거나 `GEMINI.md`에서 `@AGENTS.md`로 불러오면 읽는다.",
+          "data": false,
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/reference/configuration/"
+        },
+        "skills_project": {
+          "value": "`.gemini/skills`와 별칭 `.agents/skills`. 같은 단계에서는 `.agents/skills`가 우선한다.",
+          "data": ".agents/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/skills/"
+        },
+        "skills_user": {
+          "value": "`~/.gemini/skills`와 `~/.agents/skills`",
+          "data": "~/.agents/skills",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/skills/"
+        },
+        "parent_session": {
+          "value": "안내 파일은 보인다(하위 폴더의 `GEMINI.md`는 도구가 그 폴더에 접근할 때 로드). 스킬은 미확인.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/gemini-md/"
+        },
+        "headless": {
+          "value": "`gemini -p`(stdin 파이프도 된다). 권한은 `--approval-mode default|auto_edit|yolo|plan`, 출력은 `--output-format text|json|stream-json`. 종료 코드는 0, 1, 42, 53. 작업 폴더 옵션은 문서에서 찾지 못했다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/cli-reference/"
+        },
+        "write_scope": {
+          "value": "`--include-directories`로 폴더를 더하고, `--approval-mode auto_edit` 또는 `yolo`로 승인 없이 쓰게 한다.",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/cli-reference/"
+        },
+        "long_task_wait": {
+          "value": "미확인",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/headless/"
+        },
+        "subagents": {
+          "value": "미확인",
+          "checked": "2026-11-30",
+          "version": "문서",
+          "source": "https://geminicli.com/docs/cli/cli-reference/"
+        }
+      }
+    }
+  }
+}

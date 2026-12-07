@@ -1,0 +1,98 @@
+# 08. 도구 대응표
+
+> 이 파일은 `adapters/tools.json`에서 만든다. 직접 고치지 않는다.
+> 사실을 고칠 때는 `adapters/tools.json`을 고친 뒤 `python scripts/generate.py tool-adapters`로 다시 만든다.
+> 만든 결과와 이 파일이 같은지는 `python scripts/generate.py all --check`로 확인한다.
+
+도구마다 다른 사실(안내 파일, 스킬 폴더, 헤드리스 실행 등)을 한곳에 모은 표다.
+모르는 칸은 "미확인"으로 둔다. 칸마다의 확인 날짜, 버전, 출처는 아래 "확인 기록"에 있다.
+
+## 대응표
+
+| 사실 | Codex | Claude Code | Antigravity | Gemini CLI |
+|---|---|---|---|---|
+| 안내 파일(프로젝트) | 저장소 루트에서 작업 폴더까지 폴더마다 `AGENTS.md` 하나(`AGENTS.override.md`가 있으면 그것)를 이어 붙인다. 가까운 파일이 뒤에 와서 우선하고, 합산 한도는 기본 32 KiB(`project_doc_max_bytes`)다. | 작업 폴더와 모든 상위 폴더의 `CLAUDE.md`와 `CLAUDE.local.md`를 루트에서 작업 폴더 순으로 이어 붙인다. 하위 폴더 것은 필요할 때 읽는다. 크기는 권장 200줄 이내. | 작업 폴더에서 저장소 루트까지의 `AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`(옛 `.agent/rules`도). `.agents/AGENTS.md`도 지원한다. | 작업 폴더와 그 위 폴더의 `GEMINI.md`, 그리고 도구가 접근한 하위 폴더의 `GEMINI.md`(필요할 때)를 이어 붙인다. `@파일`로 다른 파일을 불러올 수 있다. 파일 이름은 `context.fileName`(문자열 또는 배열)으로 바꾼다. |
+| 안내 파일(전역) | `~/.codex`의 `AGENTS.md`(`AGENTS.override.md` 우선) | `~/.claude/CLAUDE.md` | `~/.gemini/GEMINI.md`, `~/.gemini/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/config/rules/*.md`. 둘 다 있을 때의 병합 순서는 미확인. | `~/.gemini/GEMINI.md` |
+| `AGENTS.md`를 스스로 읽는지 | 예. `CLAUDE.md`는 읽지 않고, 다른 이름은 `project_doc_fallback_filenames`에 적어야 읽는다. | 작업 폴더나 그 위에 `CLAUDE.md`가 하나도 없을 때만 읽는다(2.1.277부터). `CLAUDE.md`가 있으면 그 안에 `@AGENTS.md` 불러오기를 둔다(중복 로드되지 않는다, 불러오기는 최대 4단계). | 예. 작업 폴더에서 저장소 루트까지의 `AGENTS.md`를 읽는다. | 기본은 아니다. `context.fileName`에 더하거나 `GEMINI.md`에서 `@AGENTS.md`로 불러오면 읽는다. |
+| 스킬 폴더(프로젝트) | 작업 폴더에서 저장소 루트까지 모든 폴더의 `.agents/skills`. 심볼릭 링크 폴더를 따라간다. | 시작 폴더에서 저장소 루트까지의 `.claude/skills`, 하위 폴더의 `.claude/skills`, `--add-dir` 폴더의 `.claude/skills`. `.agents/skills`는 문서에 없다. | 작업 폴더에서 저장소 루트까지의 `.agents/skills/<폴더>/SKILL.md`(옛 `.agent/skills`도). | `.gemini/skills`와 별칭 `.agents/skills`. 같은 단계에서는 `.agents/skills`가 우선한다. |
+| 스킬 폴더(사용자) | `~/.agents/skills`(관리자용은 `/etc/codex/skills`). 옛 이름 `~/.codex/skills`는 문서 본문에 없고 메인테이너가 legacy라고 밝혔다. | `~/.claude/skills` | `~/.gemini/config/skills`. IDE는 옛 `~/.gemini/antigravity/skills`도, CLI는 `~/.gemini/antigravity-cli/skills`와 `~/.gemini/skills`도 읽는다(App은 읽지 않는다). | `~/.gemini/skills`와 `~/.agents/skills` |
+| 상위 폴더에서 시작한 세션에서 보이는지 | 보이지 않는다. 안내 파일은 저장소 루트에서 작업 폴더까지만, 스킬은 작업 폴더에서 저장소 루트까지만 찾으므로 작업 폴더 아래의 프로젝트는 읽지 않는다. | 보인다(늦게). 하위 폴더의 `CLAUDE.md`와 `.claude/skills`는 시작할 때가 아니라 그 폴더의 파일을 처음 읽거나 고칠 때 로드한다(스킬은 2.1.257부터, `/add-dir`로 앞당길 수 있다). | 문서대로라면 보이지 않는다. 안내 파일과 스킬을 작업 폴더에서 저장소 루트 쪽으로만 찾는다. | 안내 파일은 보인다(하위 폴더의 `GEMINI.md`는 도구가 그 폴더에 접근할 때 로드). 스킬은 미확인. |
+| 헤드리스 실행(작업 폴더, 권한) | `codex exec -C <폴더>`. 권한은 `-s read-only\|workspace-write\|danger-full-access`(기본 read-only). 프롬프트는 인자로 주고, 생략하거나 `-`이면 stdin에서 읽는다. Git 저장소 밖에서는 `--skip-git-repo-check`가 필요하다. `--json`(JSONL), `-o <파일>`(마지막 메시지), `-m <모델>`. | `claude -p`. 작업 폴더 옵션이 없어 프로세스의 작업 폴더를 쓰고, 폴더는 `--add-dir`로 더한다. 권한은 `--permission-mode`와 `--allowedTools`로 정하며, 2.1.302부터는 지정하지 않으면 수동 승인 모드로 시작해 승인이 필요한 호출은 거부된다. `--bare`는 `CLAUDE.md`와 스킬을 읽지 않으므로 쓰지 않는다. | `agy -p`. 출력은 `--output-format text\|json\|stream-json`, 권한은 `--mode accept-edits\|auto\|plan`과 `--dangerously-skip-permissions`, `--sandbox`(기본 꺼짐). 1.5.7부터 `-p`는 가능하면 auto 모드다. 작업 폴더 옵션은 문서에 없고 도움말(1.5.17)에 `--add-dir`이 있다. 승인할 수 없는 동작은 거절하고도 종료 코드 0으로 끝난다. | `gemini -p`(stdin 파이프도 된다). 권한은 `--approval-mode default\|auto_edit\|yolo\|plan`, 출력은 `--output-format text\|json\|stream-json`. 종료 코드는 0, 1, 42, 53. 작업 폴더 옵션은 문서에서 찾지 못했다. |
+| 쓰기 허용 범위를 넓히는 법 | `-s workspace-write`(작업 폴더 쓰기) 또는 `-s danger-full-access`. 폐지된 `--full-auto` 대신 `--sandbox workspace-write`와 `--approve-for-me`를 쓴다. | `--add-dir <폴더>`로 접근할 폴더를 더하고, `--permission-mode` 또는 `--allowedTools`로 허용할 동작을 정한다. | 도움말에 `--add-dir`, `--mode accept-edits\|auto`, `--dangerously-skip-permissions`가 있다. `--add-dir`의 공식 설명과 쓰기가 그 폴더 안에 묶이는지는 미확인. | `--include-directories`로 폴더를 더하고, `--approval-mode auto_edit` 또는 `yolo`로 승인 없이 쓰게 한다. |
+| 긴 작업을 기다리는 법 | 미확인 | 미확인 | `-p` 실행에 `--print-timeout` 옵션이 있다. 그 밖의 기다리는 법은 미확인. | 미확인 |
+| 하위 에이전트에 맡기는 법 | 멀티 에이전트 기능(`multi_agent`, stable)이 있다. 맡기는 구체적인 방법은 미확인. | 서브에이전트(`.claude/agents`, `--agents`). Claude Code 전용 기능이다. | 미확인 | 미확인 |
+
+## 공통 규칙
+
+- 도구 순서: `codex`, `claude`, `antigravity`, `gemini`. 사용자 범위의 스킬 폴더를 찾을 때 이 순서를 쓴다.
+- 도구 전용 경로: `.claude/`, `.codex/`, `.gemini/`, `.agent/`
+- 여러 도구가 함께 쓰는 이름(허용): `AGENTS.md`, `.agents/`
+
+| 도구 ID | 이름 | 도구 이름으로 찾는 낱말 | 프로젝트에 만드는 안내 블록 |
+|---|---|---|---|
+| `codex` | Codex | `Codex` | 없음 |
+| `claude` | Claude Code | `Claude Code`, `Claude` | `CLAUDE.md` (템플릿 `CLAUDE_BLOCK.template.md`) |
+| `antigravity` | Antigravity | `Antigravity`, `agy` | 없음 |
+| `gemini` | Gemini CLI | `Gemini CLI`, `Gemini` | `GEMINI.md` (템플릿 `GEMINI_BLOCK.template.md`) |
+
+## 확인 기록
+
+### Codex (`codex`)
+
+| 사실 | 확인 날짜 | 버전 | 출처 |
+|---|---|---|---|
+| 안내 파일(프로젝트) | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/agent-configuration/agents-md> |
+| 안내 파일(전역) | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/agent-configuration/agents-md> |
+| `AGENTS.md`를 스스로 읽는지 | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/agent-configuration/agents-md> |
+| 스킬 폴더(프로젝트) | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/build-skills> |
+| 스킬 폴더(사용자) | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/build-skills> |
+| 상위 폴더에서 시작한 세션에서 보이는지 | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/agent-configuration/agents-md> |
+| 헤드리스 실행(작업 폴더, 권한) | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/non-interactive-mode> |
+| 쓰기 허용 범위를 넓히는 법 | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/non-interactive-mode> |
+| 긴 작업을 기다리는 법 | 2026-11-30 | 문서 | <https://learn.chatgpt.com/docs/non-interactive-mode> |
+| 하위 에이전트에 맡기는 법 | 2026-11-30 | 0.167.0 | 실측 |
+
+### Claude Code (`claude`)
+
+| 사실 | 확인 날짜 | 버전 | 출처 |
+|---|---|---|---|
+| 안내 파일(프로젝트) | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/memory> |
+| 안내 파일(전역) | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/memory> |
+| `AGENTS.md`를 스스로 읽는지 | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/memory> |
+| 스킬 폴더(프로젝트) | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/skills> |
+| 스킬 폴더(사용자) | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/skills> |
+| 상위 폴더에서 시작한 세션에서 보이는지 | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/skills> |
+| 헤드리스 실행(작업 폴더, 권한) | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/headless> |
+| 쓰기 허용 범위를 넓히는 법 | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/headless> |
+| 긴 작업을 기다리는 법 | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/headless> |
+| 하위 에이전트에 맡기는 법 | 2026-11-30 | 문서 | <https://code.claude.com/docs/en/plugins> |
+
+### Antigravity (`antigravity`)
+
+| 사실 | 확인 날짜 | 버전 | 출처 |
+|---|---|---|---|
+| 안내 파일(프로젝트) | 2026-11-30 | 문서 | <https://antigravity.google/docs/rules> |
+| 안내 파일(전역) | 2026-11-30 | 문서 | <https://antigravity.google/docs/rules> |
+| `AGENTS.md`를 스스로 읽는지 | 2026-11-30 | 문서 | <https://antigravity.google/docs/rules> |
+| 스킬 폴더(프로젝트) | 2026-11-30 | 문서 | <https://antigravity.google/docs/skills> |
+| 스킬 폴더(사용자) | 2026-11-30 | 문서 | <https://antigravity.google/docs/skills> |
+| 상위 폴더에서 시작한 세션에서 보이는지 | 2026-11-30 | 문서 | <https://antigravity.google/docs/rules> |
+| 헤드리스 실행(작업 폴더, 권한) | 2026-11-30 | 문서 | <https://antigravity.google/docs/cli/headless> |
+| 쓰기 허용 범위를 넓히는 법 | 2026-11-30 | 1.5.17 | 실측 |
+| 긴 작업을 기다리는 법 | 2026-11-30 | 문서 | <https://antigravity.google/docs/cli/headless> |
+| 하위 에이전트에 맡기는 법 | 2026-11-30 | 1.5.17 | 실측 |
+
+### Gemini CLI (`gemini`)
+
+| 사실 | 확인 날짜 | 버전 | 출처 |
+|---|---|---|---|
+| 안내 파일(프로젝트) | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/gemini-md/> |
+| 안내 파일(전역) | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/gemini-md/> |
+| `AGENTS.md`를 스스로 읽는지 | 2026-11-30 | 문서 | <https://geminicli.com/docs/reference/configuration/> |
+| 스킬 폴더(프로젝트) | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/skills/> |
+| 스킬 폴더(사용자) | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/skills/> |
+| 상위 폴더에서 시작한 세션에서 보이는지 | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/gemini-md/> |
+| 헤드리스 실행(작업 폴더, 권한) | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/cli-reference/> |
+| 쓰기 허용 범위를 넓히는 법 | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/cli-reference/> |
+| 긴 작업을 기다리는 법 | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/headless/> |
+| 하위 에이전트에 맡기는 법 | 2026-11-30 | 문서 | <https://geminicli.com/docs/cli/cli-reference/> |
