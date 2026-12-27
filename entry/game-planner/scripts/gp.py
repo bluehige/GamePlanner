@@ -7,6 +7,7 @@ import argparse
 import codecs
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -987,6 +988,15 @@ def show_install_record(root: Path) -> int:
 
 GODOT_ERROR = re.compile(r"^\s*(?:USER |SHADER )?(?:SCRIPT ERROR|ERROR|Parse Error|Compile Error)\s*:|"
                          r"Shader compilation failed", re.IGNORECASE)
+# Patterns for repeat_notes. A match is a place to look at, not a defect.
+GD_TEXT = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|#[^\n]*')
+GLOBAL_RANDOM = re.compile(r"(?<![\w.])(?<!func )(?:randi|randf|randi_range|randf_range|randfn|randomize)\s*\("
+                           r"|\.(?:shuffle|pick_random)\s*\(")
+STRING_NAME_ARRAY = re.compile(r"\b(\w+)\s*:\s*Array\[StringName\]")
+PLAIN_SORT = re.compile(r"\b(\w+)\.sort\s*\(")
+RUNS_SCRIPT = re.compile(r"(?<![\w-])(?:-s|--script|--quit-after)(?![\w-])")
+LAUNCHER_SUFFIXES = {".ps1", ".sh", ".bat", ".cmd", ".yml", ".yaml"}
+REPEAT_SKIP = {".git", ".godot", ".game-planner", ".venv", "node_modules", "addons"}
 GODOT_NOISE = re.compile(r"resources? still in use at exit", re.IGNORECASE)
 NO_TESTS = re.compile(r"no test cases found|\b0 (?:tests?|passed)\b(?!.*\b[1-9]\d* passed)|\b0 tests? run\b", re.IGNORECASE)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1081,7 +1091,53 @@ def export_file_name(project: Path, preset: str) -> str | None:
     return None
 
 
-def godot_check(project: Path, godot: str | None, tests: list[str], export: str | None, timeout: int) -> int:
+def first_difference(first: list[str], second: list[str]) -> str:
+    """Where two runs of one test printed something different, or "" when they printed the same."""
+    for number, (one, two) in enumerate(itertools.zip_longest(first, second, fillvalue="(no line)"), 1):
+        if one != two:
+            return f"line {number}: {safe_text(one, 150)} | {safe_text(two, 150)}"
+    return ""
+
+
+def gdscript_code(text: str) -> str:
+    """The script with strings and comments blanked. Line numbers stay the same."""
+    return GD_TEXT.sub(lambda match: "\n" * match.group().count("\n"), text)
+
+
+def repeat_notes(project: Path) -> list[str]:
+    """Places that can make a second run play out differently. Text search only: hints, never a verdict."""
+    notes: list[str] = []
+    for folder, names, files in os.walk(project):
+        names[:] = sorted(name for name in names if name not in REPEAT_SKIP and not is_link(Path(folder) / name))
+        for file in sorted(files):
+            suffix = Path(file).suffix.lower()
+            if suffix != ".gd" and suffix not in LAUNCHER_SUFFIXES:
+                continue
+            relative = (Path(folder) / file).relative_to(project).as_posix()
+            data, _ = read_inside(project, relative)
+            text = normalize_newlines(data or b"").decode("utf-8", errors="replace")
+            if suffix != ".gd":
+                # Blank a line continuation (sh, PowerShell, cmd) but keep the line count.
+                joined = re.sub(r"[\\`^]\n", "\0", text)
+                line_number = 1
+                for line in joined.split("\n"):
+                    if ("--headless" in line and RUNS_SCRIPT.search(line) and "--fixed-fps" not in line
+                            and not line.lstrip().lower().startswith(("#", "rem ", "::"))):
+                        notes.append(f"{relative}:{line_number}: headless run without --fixed-fps")
+                    line_number += 1 + line.count("\0")
+                continue
+            code = gdscript_code(text)
+            named = set(STRING_NAME_ARRAY.findall(code))
+            for line_number, line in enumerate(code.split("\n"), 1):
+                if GLOBAL_RANDOM.search(line):
+                    notes.append(f"{relative}:{line_number}: global random numbers (shared by the whole game)")
+                if any(name in named for name in PLAIN_SORT.findall(line)):
+                    notes.append(f"{relative}:{line_number}: sort() on StringName does not sort by text")
+    return notes
+
+
+def godot_check(project: Path, godot: str | None, tests: list[str], export: str | None, timeout: int,
+                twice: bool = False) -> int:
     """Run the steps in order and stop at the first failure. 0 pass, 1 fail, 2 could not start."""
     project = project.resolve()
     if timeout < 1:
@@ -1093,6 +1149,9 @@ def godot_check(project: Path, godot: str | None, tests: list[str], export: str 
     program, why = find_godot(godot, project)
     if program is None:
         print(f"Godot check NOT RUN: {why}")
+        return 2
+    if twice and not tests:
+        print("Godot check NOT RUN: --twice needs --test")
         return 2
     export_name = export_file_name(project, export) if export else ""
     if export_name is None:
@@ -1112,7 +1171,7 @@ def godot_check(project: Path, godot: str | None, tests: list[str], export: str 
                  ("compile", [*base, "--script", str(compile_script)])]
         if has_scene:
             steps.append(("main scene, 300 frames", [*base, "--fixed-fps", "60", "--quit-after", "300"]))
-        steps += [(f"test {test}", [*base, "--script", test]) for test in tests]
+        steps += [(f"test {test}", [*base, "--fixed-fps", "60", "--script", test]) for test in tests]
         if export:
             steps.append((f"export {export}", [*base, "--export-release", export, str(output)]))
 
@@ -1143,6 +1202,13 @@ def godot_check(project: Path, godot: str | None, tests: list[str], export: str 
                 note = said[-1] if said else ""
                 if not said or any(NO_TESTS.search(line) for line in said):
                     problems.append("the runner reported no executed test")
+                if twice and not problems:
+                    code, again = run_godot(command, project, timeout)
+                    problems = godot_problems(code, again, timeout)
+                    differs = first_difference(lines, again)
+                    if differs:
+                        problems.append(f"the second run printed something else (a printed clock time also counts): {differs}")
+                    note += " (same output twice)"
             elif label.startswith("export "):
                 files = [path for path in output.parent.rglob("*") if path.is_file() and path.stat().st_size]
                 note = f"{len(files)} file(s), {sum(path.stat().st_size for path in files):,} bytes (temporary, deleted)"
@@ -1157,6 +1223,11 @@ def godot_check(project: Path, godot: str | None, tests: list[str], export: str 
 
     missing = [text for text, skipped in (("main scene (none set)", not has_scene), ("tests (no --test)", not tests),
                                           ("export (no --export)", not export)) if skipped]
+    if not twice and tests:
+        missing.append("same result twice (no --twice)")
+    notes = repeat_notes(project)
+    if notes:
+        print_list(f"Repeatability hints ({len(notes)}; not failures, fix those that change game results):", notes)
     print("Godot check PASS")
     print(f"Not checked: {', '.join([*missing, 'real rendering, input, and play by a person'])}")
     return 0
@@ -1189,11 +1260,12 @@ def main(argv: list[str] | None = None) -> int:
     godot.add_argument("--test", action="append", default=[], metavar="SCRIPT",
                        help="test runner script such as res://tests/run.gd; repeat for more")
     godot.add_argument("--export", default=None, metavar="PRESET", help="also export this preset to a temporary folder")
+    godot.add_argument("--twice", action="store_true", help="run each --test twice and fail when the output differs")
     godot.add_argument("--timeout", type=int, default=300, help="seconds allowed for each step (default: 300)")
     args = parser.parse_args(argv)
 
     if args.command == "godot-check":
-        return godot_check(args.project, args.godot, args.test, args.export, args.timeout)
+        return godot_check(args.project, args.godot, args.test, args.export, args.timeout, args.twice)
     if args.command == "validate-work-order":
         return check_work_order_file(args.path)
     if args.command == "wiki-lint":

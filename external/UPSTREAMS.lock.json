@@ -172,6 +172,68 @@
       "role": "Reference for honest completion verdicts and file-observed project state. Concepts only; nothing is installed."
     },
     {
+      "id": "gateri-godot-lint",
+      "stage": "15",
+      "repository": "gateri-labs/gateri-godot-lint",
+      "url": "https://github.com/gateri-labs/gateri-godot-lint",
+      "ref": "4e37ceb7df37af2326a2a70d1c1622ddc530c346",
+      "license": "MIT",
+      "integration": "concept-only",
+      "required": false,
+      "components": [
+        "fixed frame rate",
+        "global random numbers",
+        "StringName ordering"
+      ],
+      "role": "Reference for causes of runs that do not repeat in Godot. Concepts only; nothing is installed."
+    },
+    {
+      "id": "playtest-lab",
+      "stage": "16",
+      "repository": "miandbits/playtest-lab",
+      "url": "https://github.com/miandbits/playtest-lab",
+      "ref": "748837bde3ee62e9135390a1bf3e811de49f9b16",
+      "license": "MIT",
+      "integration": "concept-only",
+      "required": false,
+      "components": [
+        "repeated seeded runs",
+        "simple versus skilled policies",
+        "severity levels"
+      ],
+      "role": "Reference for automated play evidence. Concepts only; nothing is installed."
+    },
+    {
+      "id": "agentic-gamedev-skills",
+      "stage": "13",
+      "repository": "abagames/agentic-gamedev-skills",
+      "url": "https://github.com/abagames/agentic-gamedev-skills",
+      "ref": "85d072d6237d8b4531fcdb31ca6fe3d413d11200",
+      "license": "MIT",
+      "integration": "concept-only",
+      "required": false,
+      "components": [
+        "repair validation",
+        "sibling coverage",
+        "one change at a time"
+      ],
+      "role": "Reference for repair checks and iteration records. Concepts only; nothing is installed."
+    },
+    {
+      "id": "gamedev-skillset",
+      "stage": "15",
+      "repository": "wharton-generative-ai-labs/gamedev-skillset",
+      "url": "https://github.com/wharton-generative-ai-labs/gamedev-skillset",
+      "ref": "2efa534f44d5fa8c7fd8d2b5abf4560cf89aa4f9",
+      "license": "MIT",
+      "integration": "concept-only",
+      "required": false,
+      "components": [
+        "observable results over flags"
+      ],
+      "role": "Reference for checking outcomes instead of state flags. Concepts only; nothing is installed."
+    },
+    {
       "id": "karpathy-llm-wiki",
       "stage": "17",
       "repository": "gist:karpathy/442a6bf555914893e9891c11519de94f",

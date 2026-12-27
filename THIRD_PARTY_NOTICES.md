@@ -14,6 +14,10 @@ GamePlanner는 외부 프로젝트의 원문이나 실행 코드를 번들하지
 | obra/superpowers | MIT | 구현·테스트·검증 워크플로 어댑터 |
 | gamedev-skills/awesome-gamedev-agent-skills | Apache-2.0 | 엔진·장르 지식 팩 어댑터 |
 | Donchitos/Claude-Code-Game-Studios | MIT | 개념만 참고, 원문 미포함 |
+| gateri-labs/gateri-godot-lint | MIT | 개념만 참고, 원문·코드 미포함 |
+| miandbits/playtest-lab | MIT | 개념만 참고, 원문·코드 미포함 |
+| abagames/agentic-gamedev-skills | MIT | 개념만 참고, 원문·코드 미포함 |
+| wharton-generative-ai-labs/gamedev-skillset | MIT | 개념만 참고, 원문·코드 미포함 |
 | karpathy/llm-wiki Gist | 명시 없음 | 개념만 참고, 원문 미포함 |
 
 정확한 commit SHA와 URL은 `external/UPSTREAMS.lock.json`을 기준으로 합니다.

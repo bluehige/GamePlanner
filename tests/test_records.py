@@ -182,6 +182,8 @@ text = answer.read_text(encoding="utf-8") if answer.exists() else default
 if text.startswith("ONCE "): answer.unlink()
 if text == "HANG": time.sleep(60)
 if step == "export" and text != "NOFILE": pathlib.Path(args[-1]).write_text("game")
+if text == "CLOCK": text = str(time.time_ns())
+if step == "test" and "--fixed-fps" not in args: text = "ERROR: no fixed frame rate"
 print(text)
 sys.exit(1 if text.startswith("EXIT1") else 0)
 '''
@@ -250,6 +252,50 @@ class GodotCheckTests(unittest.TestCase):
         code, out = self.run_check("--timeout", "3")
         self.assertEqual(1, code, out)
         self.assertIn("no exit within 3 seconds", out)
+
+    def test_twice_fails_when_a_test_does_not_repeat(self) -> None:
+        code, out = self.run_check("--test", "res://t.gd", "--twice")
+        self.assertEqual(0, code, out)
+        self.assertIn("same output twice", out)
+        put(self.temp, "engine/test.txt", "CLOCK")
+        code, out = self.run_check("--test", "res://t.gd")
+        self.assertEqual(0, code, out)
+        self.assertIn("no --twice", out)
+        code, out = self.run_check("--test", "res://t.gd", "--twice")
+        self.assertEqual(1, code, out)
+        self.assertIn("the second run printed something else: ".split(":")[0], out)
+        self.assertEqual(2, self.run_check("--twice")[0])
+
+    def test_repeatability_hints_point_at_lines_and_do_not_fail(self) -> None:
+        put(self.project, "a.gd", """extends Node
+# randi() in a comment
+var text := "randf() # not code"
+var ids: Array[StringName] = []
+var names: Array[String] = []
+var rng := RandomNumberGenerator.new()
+func randi_range(a, b): return a
+func go():
+	rng.randi()
+	names.sort()
+	ids.sort()
+	names.shuffle()
+	var x = randf()
+""")
+        put(self.project, "addons/other/b.gd", "var x = randi()\n")
+        put(self.project, "run.sh", """# godot --headless --script a.gd
+godot --headless --import
+godot --headless --fixed-fps 60 --script a.gd
+godot --headless \\
+  --path . \\
+  -s a.gd
+godot --headless --quit-after 9
+""")
+        notes = gp.repeat_notes(self.project)
+        self.assertEqual(["a.gd:11", "a.gd:12", "a.gd:13", "run.sh:4", "run.sh:7"],
+                         [note.split(": ")[0] for note in notes])
+        code, out = self.run_check()
+        self.assertEqual(0, code, out)
+        self.assertIn("Repeatability hints (5;", out)
 
     def test_cannot_start(self) -> None:
         self.assertEqual(2, self.run_check("--export", "없는 프리셋")[0])

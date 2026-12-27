@@ -23,9 +23,12 @@
 
 - Seed:
 - Runs:
+- Player policies (simple / skilled, hidden information used):
 - Tool/commit:
 
 ## Results
+
+## Tried and reverted
 
 ## Engine comparison
 
