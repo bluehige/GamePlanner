@@ -12,11 +12,13 @@
 - 스킬을 자동으로 불러오지 않는 도구에서는 해당 파일을 직접 읽고 따른다.
 - 빌드·테스트·실행 명령은 `.game-planner/config.json`의 `verification_commands`에 있다. `UNSET`이면 먼저 채운다.
 - 세션을 시작할 때 `.game-wiki/current-state.md`를 읽고, 끝낼 때 갱신한다.
+- 상태 화면의 `Record warnings`는 파일에서 직접 센 결과다. 이번 요청과 관련된 경고는 먼저 해결하거나 사용자에게 알린다.
 
 검증 명령:
 
 ```bash
 python .game-planner/tools/validate_work_order.py docs/game-planner/work-orders/<work-order>.json
 python .game-planner/tools/wiki_lint.py .game-wiki
+python .game-planner/tools/gp.py check
 ```
 <!-- game-planner:end -->

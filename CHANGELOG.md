@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 - 2026-12-27
+
+비슷한 프로젝트 네 곳에서 개념을 골라 다시 만들었다(출처와 제외한 것은 `docs/04_EXTERNAL_SKILLS_POLICY.md`).
+
+- `gp.py check` 추가, `gp.py status`에도 표시: 적힌 단계와 기록의 불일치, 검증기를 통과하지 못하는 Work Order, 빠진 영향 분석과 검증 기록, 사람 플레이 기록 없음, 커진 `current-state.md`를 경고. 파일만 읽고, 기본은 경고만(`--strict`면 종료 코드 1)
+- `gp.py godot-check` 추가: 가져오기, 스크립트 컴파일, 첫 장면, 테스트 러너, 내보내기를 헤드리스로 돌리고 종료 코드 0 뒤에 숨은 로그 오류와 시간 초과도 실패로 처리. 직접 부를 때만 프로젝트 코드를 실행
+- `validate-work-order`가 필수 칸의 빈말(`x`, `미정`, `TBD`, `정상 동작` 등)을 거부. **이전에 통과하던 계약이 실패할 수 있음**
+- `validate-work-order`가 범위 칸이 `null`이거나 위험도가 목록일 때 트레이스백 대신 오류를 출력
+- `wiki-lint`가 `current-state.md`의 크기를 경고(통과 여부는 그대로)
+- 템플릿 `PLAY_RECORD.template.md` 추가: 한 사람의 플레이를 다섯 칸으로 남김
+- 단계 04, 06, 07, 12, 13, 15, 16, 17, 18에 증거와 사람 확인 규칙 보강
+
 ## 0.3.0 - 2026-12-07
 
 - 진입 스킬 `game-planner` 추가(`entry/game-planner/`): Claude Code, Codex, Antigravity, Gemini CLI 어느 도구에서 시작해도 상태 화면 → 경로표 → 단계 문서 하나로 들어가는 스킬 하나. 번호 스킬 20개의 본문(`stages/NN.md`), 템플릿, `gp.py` 사본을 함께 싣고 모두 `scripts/generate.py`가 생성

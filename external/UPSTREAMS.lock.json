@@ -155,6 +155,23 @@
       "role": "Load only the engine and game-domain skills needed by the active Work Order."
     },
     {
+      "id": "claude-code-game-studios",
+      "stage": "15",
+      "repository": "Donchitos/Claude-Code-Game-Studios",
+      "url": "https://github.com/Donchitos/Claude-Code-Game-Studios",
+      "ref": "abc0de79d6ceb0b5d7aa693945849b3937afbe6a",
+      "license": "MIT",
+      "integration": "concept-only",
+      "required": false,
+      "components": [
+        "evidence-based completion",
+        "file-observed project state",
+        "human play verdicts",
+        "bounded session state"
+      ],
+      "role": "Reference for honest completion verdicts and file-observed project state. Concepts only; nothing is installed."
+    },
+    {
       "id": "karpathy-llm-wiki",
       "stage": "17",
       "repository": "gist:karpathy/442a6bf555914893e9891c11519de94f",

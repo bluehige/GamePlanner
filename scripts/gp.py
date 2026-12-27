@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GamePlanner single entry tool: install status, Work Order validation, and Wiki lint."""
+"""GamePlanner single entry tool: status, record check, Work Order validation, Wiki lint, and Godot check."""
 
 from __future__ import annotations
 
@@ -10,8 +10,12 @@ import io
 import json
 import os
 import re
+import shutil
+import signal
 import stat
+import subprocess
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -336,6 +340,43 @@ def nonempty_string_list(value: Any) -> bool:
     return isinstance(value, list) and bool(value) and all(nonempty_string(item) for item in value)
 
 
+# Text that fills a required field without deciding anything. The whole item must match.
+FILLER = frozenset({
+    "tbd", "todo", "unset", "none", "n/a", "na", "null", "unknown", "placeholder", "test", "tests", "ok", "done",
+    "works", "it works", "as expected", "없음", "미정", "추후", "추후 결정", "나중에", "작성 예정", "해당 없음",
+    "테스트", "확인", "검증", "정상", "정상 동작", "정상 작동", "정상 동작한다", "정상 작동한다", "잘 된다", "잘 동작한다",
+})
+FILLER_MARKER = re.compile(r"^(?:<[^<>]*>|\{\{[^{}]*\}\}|\[[^\[\]]*\]|(?:TBD|TODO|UNSET)\s*(?:[:(,-].*)?)$", re.DOTALL)
+
+
+def is_filler(value: str) -> bool:
+    """True when a text says nothing: one letter, one letter repeated, a stock word, or an unfilled marker."""
+    text = " ".join(value.split()).strip(" .!-").casefold()
+    letters = [char for char in text if char.isalnum()]
+    return len(set(letters)) < 2 or text in FILLER or bool(FILLER_MARKER.match(value.strip()))
+
+
+def filler_fields(data: dict[str, Any]) -> list[str]:
+    """Name the required Work Order fields that hold filler text."""
+    goal = data.get("interpreted_goal")
+    goal = goal if isinstance(goal, dict) else {}
+    rollback = data.get("rollback")
+    rollback = rollback if isinstance(rollback, dict) else {}
+    texts = [
+        ("request_summary", data.get("request_summary")),
+        ("interpreted_goal.player_outcome", goal.get("player_outcome")),
+        ("interpreted_goal.system_outcome", goal.get("system_outcome")),
+        ("rollback.baseline_sha", rollback.get("baseline_sha")),
+        ("rollback.strategy", rollback.get("strategy")),
+    ]
+    for field in ("source_of_truth", "in_scope", "out_of_scope", "acceptance_criteria", "verification"):
+        items = data.get(field)
+        if isinstance(items, list):
+            texts += [(f"{field}[{index}]", item) for index, item in enumerate(items)]
+    return [f"{field} is filler text: {safe_text(value, 60)}"
+            for field, value in texts if nonempty_string(value) and is_filler(value)]
+
+
 def validate_work_order(data: Any) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict):
@@ -365,7 +406,8 @@ def validate_work_order(data: Any) -> list[str]:
             errors.append(f"{field} must be an array of non-empty strings when present")
 
     risk = data.get("risk_tier")
-    if risk not in RISK_TIERS:
+    if not isinstance(risk, str) or risk not in RISK_TIERS:
+        risk = None
         errors.append(f"risk_tier must be one of {', '.join(sorted(RISK_TIERS))}")
 
     rollback = data.get("rollback")
@@ -376,8 +418,10 @@ def validate_work_order(data: Any) -> list[str]:
             if not nonempty_string(rollback.get(field)):
                 errors.append(f"rollback.{field} must be a non-empty string")
 
-    in_scope = {item.strip().casefold() for item in data.get("in_scope", []) if isinstance(item, str)}
-    out_scope = {item.strip().casefold() for item in data.get("out_of_scope", []) if isinstance(item, str)}
+    in_scope, out_scope = (
+        {item.strip().casefold() for item in data[field] if isinstance(item, str)}
+        if isinstance(data.get(field), list) else set() for field in ("in_scope", "out_of_scope")
+    )
     overlap = sorted(in_scope & out_scope)
     if overlap:
         errors.append(f"in_scope and out_of_scope overlap: {', '.join(overlap)}")
@@ -387,6 +431,7 @@ def validate_work_order(data: Any) -> list[str]:
     if risk == "high" and not data.get("forbidden_changes"):
         errors.append("high risk work orders require forbidden_changes")
 
+    errors.extend(filler_fields(data))
     return errors
 
 
@@ -507,6 +552,19 @@ def lint_wiki(wiki_root: Path) -> list[str]:
     return errors
 
 
+STATE_CHAR_LIMIT = 3000
+STATE_LINE_LIMIT = 80
+
+
+def state_size_warning(text: str) -> str | None:
+    """Every session reads current-state.md first, so it must stay a short snapshot, not a history."""
+    chars, lines = len(text), len(text.splitlines())
+    if chars <= STATE_CHAR_LIMIT and lines <= STATE_LINE_LIMIT:
+        return None
+    return (f"current-state.md is {chars:,} characters in {lines:,} lines (guide: {STATE_CHAR_LIMIT:,} characters, "
+            f"{STATE_LINE_LIMIT} lines); keep only the present state and move the history to handoffs/")
+
+
 def check_wiki(wiki_root: Path) -> int:
     """Lint one wiki folder, print the result, and return the exit code."""
     errors = lint_wiki(wiki_root)
@@ -516,6 +574,9 @@ def check_wiki(wiki_root: Path) -> int:
             print(f"- {safe_text(error, 1000)}")
         return 1
     print(f"Wiki lint PASS: {safe_text(str(wiki_root), 1000)}")
+    warning = state_size_warning((wiki_root / "current-state.md").read_text(encoding="utf-8"))
+    if warning:
+        print(f"Warning: {warning}")
     return 0
 
 
@@ -667,9 +728,192 @@ def show_project_state(root: Path) -> None:
         print(f"- Verification commands still UNSET: {safe_text(', '.join(unset)) if unset else 'none'}")
 
 
+# Project records -----------------------------------------------------------------
+#
+# What the project says about itself (state.current_stage) is written by hand and goes stale. These
+# checks look at the records on disk instead. They only read files, never run project code, and
+# report what is there or missing; they cannot tell whether a record is true.
+
+RECORDS = "docs/game-planner"
+WIKI_DIR = ".game-wiki"
+RECORD_FILES_LIMIT = 5000
+RECORD_TEXT_LIMIT = 256 * 1024
+RECORD_HEAD = 1000               # a record names the Work Orders it covers in its path or near the top
+UNPLAYED_LIMIT = 3               # Work Orders written before a missing human play record is a warning
+WORK_ORDER_MENTION = re.compile(r"WO-\d{4}-\d{4}(?!\d)")
+PLAYED_BY = re.compile(r"^[ \t]*[-*]?[ \t]*(?:Played by|플레이한 사람)[ \t]*:[ \t]*(.*)$", re.MULTILINE | re.IGNORECASE)
+NOT_A_PERSON = re.compile(r"\b(?:ai|bots?|agents?|none|auto|automated|headless|tbd|unset)\b|자동|에이전트|없음|미정|봇", re.IGNORECASE)
+PLAY_PLANS = {"TEST_PLAN.md", "PARTICIPANT_MATRIX.md", "EVIDENCE_INDEX.md", "README.md", "index.md"}
+
+
+def list_records(root: Path, relative: str) -> list[str]:
+    """Paths of the regular files below a project folder, without following links. Never fails."""
+    found: list[str] = []
+    waiting = [relative]
+    folders = 0
+    while waiting and len(found) < RECORD_FILES_LIMIT and folders < RECORD_FILES_LIMIT:
+        folder = waiting.pop()
+        folders += 1
+        path, _ = resolve_inside(root, folder)
+        if path is None:
+            continue
+        try:
+            with os.scandir(path) as entries:
+                for entry in sorted(entries, key=lambda item: item.name):
+                    if entry.name.startswith(".") or is_link(entry.path):
+                        continue
+                    child = f"{folder}/{entry.name}"
+                    if entry.is_dir(follow_symlinks=False):
+                        waiting.append(child)
+                    elif entry.is_file(follow_symlinks=False):
+                        found.append(child)
+        except OSError:
+            continue
+    return sorted(found[:RECORD_FILES_LIMIT])
+
+
+def read_record_text(root: Path, relative: str, limit: int = RECORD_TEXT_LIMIT) -> str:
+    data, _ = read_inside(root, relative, limit)
+    return "" if data is None else data.decode("utf-8", errors="replace")
+
+
+def covered_work_orders(root: Path, files: list[str]) -> set[str]:
+    """Work Order IDs that records name in their path or in their first lines."""
+    covered: set[str] = set()
+    for relative in files:
+        covered.update(WORK_ORDER_MENTION.findall(relative))
+        if relative.lower().endswith((".md", ".json", ".yaml", ".yml", ".txt")):
+            covered.update(WORK_ORDER_MENTION.findall(read_record_text(root, relative)[:RECORD_HEAD]))
+    return covered
+
+
+def played_by_person(text: str) -> bool | None:
+    """True or False from the "Played by" line; None when the record has no such line."""
+    line = PLAYED_BY.search(text)
+    if line is None:
+        return None
+    name = line.group(1).strip()
+    return bool(name) and not name.startswith(("(", "<", "[")) and not NOT_A_PERSON.search(name)
+
+
+def configured_folder(documents: Any, key: str, default: str) -> str:
+    value = documents.get(key) if isinstance(documents, dict) else None
+    return value if isinstance(value, str) and record_path_problem(value) is None else default
+
+
+def read_records(root: Path) -> dict[str, Any]:
+    """Collect the project's records and the warnings they give. Reads only; never fails."""
+    config, _, _ = read_config(root)
+    config = config if isinstance(config, dict) else {}
+    documents = config.get("documents")
+    wiki = configured_folder(documents, "wiki", WIKI_DIR)
+    warnings: list[str] = []
+
+    orders: dict[str, str] = {}
+    for relative in list_records(root, configured_folder(documents, "work_orders", f"{RECORDS}/work-orders")):
+        if not relative.endswith(".json"):
+            continue
+        data, problem = read_inside(root, relative, JSON_LIMIT)
+        value, problem = (None, problem) if data is None else parse_json(data)
+        errors = [problem or "cannot read"] if problem or data is None else validate_work_order(value)
+        if errors:
+            more = f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""
+            warnings.append(f"Work Order does not pass validation: {safe_text(relative, 600)}: "
+                            f"{safe_text(errors[0], 300)}{more}")
+        if isinstance(value, dict) and isinstance(value.get("work_order_id"), str):
+            if WORK_ORDER_ID.match(value["work_order_id"]):
+                risk = value.get("risk_tier")
+                orders[value["work_order_id"]] = risk if isinstance(risk, str) and risk in RISK_TIERS else "unknown"
+
+    impacts = covered_work_orders(root, list_records(root, f"{RECORDS}/impacts"))
+    verification_files = list_records(root, f"{RECORDS}/verification") + list_records(root, f"{wiki}/verifications")
+    verified = covered_work_orders(root, verification_files)
+    risky = sorted(key for key, risk in orders.items() if risk in {"medium", "high"})
+    no_impact = [key for key in risky if key not in impacts]
+    not_verified = sorted(key for key in orders if key not in verified)
+
+    plays = {"person": 0, "not stated": 0, "not a person": 0}
+    for relative in list_records(root, f"{wiki}/playtests") + list_records(root, f"{RECORDS}/playtests"):
+        name = relative.rsplit("/", 1)[-1]
+        if not name.endswith(".md") or name in PLAY_PLANS or name.startswith("_"):
+            continue
+        person = played_by_person(read_record_text(root, relative))
+        plays["not stated" if person is None else "person" if person else "not a person"] += 1
+    played = plays["person"] + plays["not stated"]
+
+    state = config.get("state")
+    state = state if isinstance(state, dict) else {}
+    stage, contract = state.get("current_stage"), state.get("contract_status")
+    product = sorted(key for key, risk in orders.items() if risk != "prototype")
+    if isinstance(stage, str) and re.fullmatch(r"0[0-5]", stage) and product:
+        warnings.append(f"Stage mismatch: config.json says stage {stage}, but {len(product)} product Work Order(s) exist "
+                        f"(stage 06 or later). Update state.current_stage")
+    if product and isinstance(contract, str) and contract != "approved":
+        warnings.append(f"Contract mismatch: contract_status is {safe_text(contract, 60)}, but {len(product)} product "
+                        "Work Order(s) exist")
+    if no_impact:
+        warnings.append(f"No impact analysis found for {len(no_impact)} of {len(risky)} medium/high Work Order(s): "
+                        f"{shorten(no_impact)}")
+    if not_verified:
+        warnings.append(f"No verification record found for {len(not_verified)} of {len(orders)} Work Order(s) (finished work "
+                        f"needs one): {shorten(not_verified)}")
+    if len(product) >= UNPLAYED_LIMIT and not played:
+        warnings.append(f"Not yet played by a person: {len(product)} product Work Order(s) and no human play record in "
+                        f"{wiki}/playtests/ (template: PLAY_RECORD.template.md)")
+    size = None
+    data, problem = read_inside(root, f"{wiki}/current-state.md")
+    if problem:
+        warnings.append(f"current-state.md: {problem}")
+    elif data is not None:
+        size = state_size_warning(data.decode("utf-8", errors="replace"))
+    if size:
+        warnings.append(size)
+    return {"orders": len(orders), "risky": len(risky), "impact": len(risky) - len(no_impact),
+            "verified": len(orders) - len(not_verified), "plays": plays, "warnings": warnings}
+
+
+def shorten(names: list[str], limit: int = 5) -> str:
+    return ", ".join(names[:limit]) + (f", ... and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def print_record_counts(found: dict[str, Any]) -> None:
+    plays = found["plays"]
+    print(f"- Work Orders: {found['orders']}; with a verification record: {found['verified']}; "
+          f"medium/high with an impact analysis: {found['impact']} of {found['risky']}")
+    print(f"- Play records: {plays['person']} by a person, {plays['not stated']} that do not say who played, "
+          f"{plays['not a person']} without a person")
+
+
+def show_records(root: Path) -> None:
+    """The records part of the status screen."""
+    found = read_records(root)
+    print("Project records (counted from files):")
+    print_record_counts(found)
+    if found["warnings"]:
+        print_list(f"Record warnings ({len(found['warnings'])}):", found["warnings"], 8)
+    else:
+        print("- Record warnings: none")
+
+
+def check_records(root: Path, strict: bool = False) -> int:
+    """Print every record warning. Warnings do not fail the check unless strict is set."""
+    if not (root / ".game-planner").is_dir():
+        print(f"Record check FAILED: no .game-planner/ in {safe_text(str(root), 1000)}")
+        return 2
+    found = read_records(root)
+    print(f"Record check: {safe_text(str(root), 1000)}")
+    print_record_counts(found)
+    if not found["warnings"]:
+        print("Record check: no warnings. This looks at files only; it does not prove that the records are true.")
+        return 0
+    print_list(f"Record check: {len(found['warnings'])} warning(s)", found["warnings"], 200)
+    return 1 if strict else 0
+
+
 def show_status(root: Path) -> int:
     code = show_install_record(root)
     show_project_state(root)
+    show_records(root)
     return code
 
 
@@ -736,6 +980,188 @@ def show_install_record(root: Path) -> int:
     return 0
 
 
+# Godot check -------------------------------------------------------------------
+#
+# This command runs the project's own code, so it only starts when someone calls it; status and
+# check never do. Godot exits with 0 after most script errors, so every step reads the log too.
+
+GODOT_ERROR = re.compile(r"^\s*(?:USER |SHADER )?(?:SCRIPT ERROR|ERROR|Parse Error|Compile Error)\s*:|"
+                         r"Shader compilation failed", re.IGNORECASE)
+GODOT_NOISE = re.compile(r"resources? still in use at exit", re.IGNORECASE)
+NO_TESTS = re.compile(r"no test cases found|\b0 (?:tests?|passed)\b(?!.*\b[1-9]\d* passed)|\b0 tests? run\b", re.IGNORECASE)
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+COMPILE_MARK = "GAMEPLANNER_SCRIPTS"
+COMPILE_SCRIPT = f"""extends SceneTree
+
+func _initialize() -> void:
+	var folders: Array[String] = ["res://"]
+	var checked := 0
+	var broken := 0
+	while not folders.is_empty():
+		var folder: String = folders.pop_back()
+		var dir := DirAccess.open(folder)
+		if dir == null or (folder != "res://" and dir.file_exists(".gdignore")):
+			continue
+		for child in dir.get_directories():
+			if not child.begins_with("."):
+				folders.append(folder.path_join(child))
+		for file in dir.get_files():
+			if file.get_extension() != "gd":
+				continue
+			checked += 1
+			var script := load(folder.path_join(file)) as Script
+			if script == null or not (script.can_instantiate() or script.is_abstract()):
+				broken += 1
+				print("BROKEN ", folder.path_join(file))
+	print("{COMPILE_MARK} checked=%d broken=%d" % [checked, broken])
+	quit(1 if broken > 0 else 0)
+"""
+
+
+def find_godot(given: str | None, project: Path) -> tuple[str | None, str]:
+    """Return (absolute path, "") or (None, why). A program inside the project is never picked from PATH."""
+    wanted = given or os.environ.get("GODOT")
+    for name in [wanted] if wanted else ["godot", "godot4"]:
+        found = shutil.which(name)
+        if not found:
+            continue
+        path = Path(found).resolve()
+        if not wanted and (path.is_relative_to(project) or path.is_relative_to(Path.cwd().resolve())):
+            continue
+        return str(path), ""
+    if wanted:
+        return None, f"Godot not found: {safe_text(wanted, 600)}"
+    return None, "Godot not found; pass --godot <path> or set the GODOT variable"
+
+
+def stop_process_tree(process: subprocess.Popen) -> None:
+    """The Windows console build of Godot starts a second process, so end the whole tree."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait()
+
+
+def run_godot(command: list[str], project: Path, timeout: int) -> tuple[int | None, list[str]]:
+    """Run one step. Return (exit code or None after a timeout, output lines)."""
+    with tempfile.TemporaryFile() as log:
+        process = subprocess.Popen(command, cwd=project, stdin=subprocess.DEVNULL, stdout=log,
+                                   stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
+        try:
+            code: int | None = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_process_tree(process)
+            code = None
+        except BaseException:
+            stop_process_tree(process)
+            raise
+        log.seek(0)
+        text = log.read().decode("utf-8", errors="replace")
+    return code, [ANSI.sub("", line).rstrip() for line in text.splitlines()]
+
+
+def godot_problems(code: int | None, lines: list[str], timeout: int) -> list[str]:
+    """Why a step failed: timeout, exit code, or error lines that Godot does not turn into an exit code."""
+    problems = [] if code == 0 else [f"no exit within {timeout} seconds" if code is None else f"exit code {code}"]
+    return problems + [line.strip() for line in lines if GODOT_ERROR.search(line) and not GODOT_NOISE.search(line)]
+
+
+def export_file_name(project: Path, preset: str) -> str | None:
+    """File name of the preset's export_path, "" when it sets none, or None when there is no such preset."""
+    data, _ = read_inside(project, "export_presets.cfg")
+    for section in re.split(r"^\[preset\.\d+\]\s*$", (data or b"").decode("utf-8", errors="replace"), flags=re.MULTILINE)[1:]:
+        name = re.search(r'^name="(.*)"\s*$', section, re.MULTILINE)
+        if name and name.group(1) == preset:
+            path = re.search(r'^export_path="(.*)"\s*$', section, re.MULTILINE)
+            return re.split(r"[\\/]", path.group(1))[-1] if path else ""
+    return None
+
+
+def godot_check(project: Path, godot: str | None, tests: list[str], export: str | None, timeout: int) -> int:
+    """Run the steps in order and stop at the first failure. 0 pass, 1 fail, 2 could not start."""
+    project = project.resolve()
+    if timeout < 1:
+        print("Godot check NOT RUN: --timeout must be 1 or more")
+        return 2
+    if not (project / "project.godot").is_file():
+        print(f"Godot check NOT RUN: no project.godot in {safe_text(str(project), 1000)}")
+        return 2
+    program, why = find_godot(godot, project)
+    if program is None:
+        print(f"Godot check NOT RUN: {why}")
+        return 2
+    export_name = export_file_name(project, export) if export else ""
+    if export_name is None:
+        print(f"Godot check NOT RUN: export_presets.cfg has no preset named {safe_text(export)}")
+        return 2
+    base = [program, "--headless", "--path", str(project)]
+    settings = (read_inside(project, "project.godot")[0] or b"").decode("utf-8", errors="replace")
+    has_scene = bool(re.search(r'^run/main_scene="[^"]+"', settings, re.MULTILINE))
+
+    with tempfile.TemporaryDirectory(prefix="gameplanner-godot-", ignore_cleanup_errors=True) as temp:
+        compile_script = Path(temp) / "compile_check.gd"
+        compile_script.write_text(COMPILE_SCRIPT, encoding="utf-8", newline="\n")
+        output = Path(temp) / "export" / (export_name or "game")
+        output.parent.mkdir()
+        steps = [("version", [program, "--headless", "--version"]),
+                 ("import", [*base, "--import"]),
+                 ("compile", [*base, "--script", str(compile_script)])]
+        if has_scene:
+            steps.append(("main scene, 300 frames", [*base, "--fixed-fps", "60", "--quit-after", "300"]))
+        steps += [(f"test {test}", [*base, "--script", test]) for test in tests]
+        if export:
+            steps.append((f"export {export}", [*base, "--export-release", export, str(output)]))
+
+        for label, command in steps:
+            try:
+                code, lines = run_godot(command, project, timeout)
+                first_import = godot_problems(code, lines, timeout) if label == "import" and code == 0 else []
+                if first_import:  # a fresh checkout loads resources before they are converted; judge the second run
+                    code, lines = run_godot(command, project, timeout)
+            except OSError as exc:
+                print(f"Godot check NOT RUN: cannot start {safe_text(program, 600)}: {safe_text(str(exc))}")
+                return 2
+            problems = godot_problems(code, lines, timeout)
+            said = [line.strip() for line in lines if line.strip()]
+            note = ""
+            if label == "version":
+                note = said[-1] if said else ""
+            elif label == "import" and first_import:
+                note = f"clean on the second run; the first logged {len(first_import)} error line(s)"
+            elif label == "compile":
+                note = next((line for line in said if line.startswith(COMPILE_MARK)), "")
+                problems += [line for line in said if line.startswith("BROKEN ")]
+                if not note:
+                    problems.append("the compile check did not finish")
+                elif " checked=0 " in note:
+                    note += " (no .gd files; C# is not covered)"
+            elif label.startswith("test "):
+                note = said[-1] if said else ""
+                if not said or any(NO_TESTS.search(line) for line in said):
+                    problems.append("the runner reported no executed test")
+            elif label.startswith("export "):
+                files = [path for path in output.parent.rglob("*") if path.is_file() and path.stat().st_size]
+                note = f"{len(files)} file(s), {sum(path.stat().st_size for path in files):,} bytes (temporary, deleted)"
+                if not output.is_file() or not output.stat().st_size:
+                    problems.append(f"the exported file is missing or empty: {output.name}")
+            if problems:
+                print(f"[FAIL] {safe_text(label)}")
+                print_list("Problems:", [safe_text(problem, 400) for problem in problems], 20)
+                print(f"Godot check FAIL at: {safe_text(label)} (later steps were not run)")
+                return 1
+            print(f"[ok] {safe_text(label)}{': ' + safe_text(note, 300) if note else ''}")
+
+    missing = [text for text, skipped in (("main scene (none set)", not has_scene), ("tests (no --test)", not tests),
+                                          ("export (no --export)", not export)) if skipped]
+    print("Godot check PASS")
+    print(f"Not checked: {', '.join([*missing, 'real rendering, input, and play by a person'])}")
+    return 0
+
+
 # Command line ------------------------------------------------------------------
 
 
@@ -754,8 +1180,20 @@ def main(argv: list[str] | None = None) -> int:
     work_order.add_argument("path", type=Path)
     wiki = commands.add_parser("wiki-lint", help="lint a .game-wiki directory")
     wiki.add_argument("wiki_root", type=Path, nargs="?", default=Path(".game-wiki"))
+    check = commands.add_parser("check", help="warn about missing, empty or contradicting project records (reads files only)")
+    check.add_argument("--root", type=Path, default=None, help="game repository root (default: as for status)")
+    check.add_argument("--strict", action="store_true", help="exit with code 1 when there is a warning")
+    godot = commands.add_parser("godot-check", help="run a Godot project headless: import, compile, main scene, tests, export")
+    godot.add_argument("project", type=Path, nargs="?", default=Path("."), help="folder with project.godot (default: .)")
+    godot.add_argument("--godot", default=None, help="Godot executable (default: the GODOT variable, then PATH)")
+    godot.add_argument("--test", action="append", default=[], metavar="SCRIPT",
+                       help="test runner script such as res://tests/run.gd; repeat for more")
+    godot.add_argument("--export", default=None, metavar="PRESET", help="also export this preset to a temporary folder")
+    godot.add_argument("--timeout", type=int, default=300, help="seconds allowed for each step (default: 300)")
     args = parser.parse_args(argv)
 
+    if args.command == "godot-check":
+        return godot_check(args.project, args.godot, args.test, args.export, args.timeout)
     if args.command == "validate-work-order":
         return check_work_order_file(args.path)
     if args.command == "wiki-lint":
@@ -764,6 +1202,8 @@ def main(argv: list[str] | None = None) -> int:
     if root is None:
         print(f"No GamePlanner project (.game-planner/) at or above {safe_text(str(Path.cwd()), 1000)}; pass --root.")
         return 1
+    if args.command == "check":
+        return check_records(root, args.strict)
     return show_status(root)
 
 

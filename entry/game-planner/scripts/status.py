@@ -9,6 +9,7 @@ current folder and its parents, then up to --depth levels below the current fold
 The status screen comes from the gp.py next to this file (a copy made by the generator), loaded
 in this process. Nothing from the project is run. The project's .game-planner/install.json and
 config.json are read, and the hashes of the regular files the record names inside the project.
+The work records in docs/game-planner/ and .game-wiki/ are read too, only to count them.
 Paths that point outside the project, links (symbolic links, junctions) and files that are not
 regular files are not read; the screen lists them. Text from the project is shown with control
 characters escaped.

@@ -38,6 +38,15 @@ description: Design and analyze game playtests as decision experiments with hypo
 11. 미리 정한 임계치에 따라 유지·수정·폐기·추가 실험을 결정한다.
 12. 결과를 `17-game-dev-memory`의 PLAYTEST 사건으로 편입한다.
 
+## 한 사람이 해 봤을 때
+
+정식 실험을 준비할 형편이 아니면 만든 사람 한 명의 플레이라도 `PLAY_RECORD.template.md` 한 장으로 남긴다. 위치는 `.game-wiki/playtests/PT-<날짜>-<이름>.md`다.
+
+- 칸은 첫 행동, 막힌 곳, 관찰, 판정, 다음 조치 다섯 개다. Agent는 하나씩 물어 답을 그대로 옮기고, 모호하면 되묻는다.
+- `Played by`에는 실제로 해 본 사람을 적는다. 자동 실행이나 Agent의 조작은 사람 플레이가 아니다.
+- 해 본 사람이 없으면 판정을 추측해 채우지 않고 기록을 만들지 않는다. 상태 화면이 “사람이 아직 플레이하지 않음”을 계속 알린다.
+- 만든 사람의 플레이는 막히는 곳을 찾는 데 쓰고, 처음 보는 사람이 이해한다는 증거로 쓰지 않는다.
+
 ## 최소 실험 계약
 
 ```yaml

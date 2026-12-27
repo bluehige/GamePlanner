@@ -177,6 +177,23 @@ python .game-planner/tools/gp.py wiki-lint .game-wiki
 python .game-planner/tools/gp.py status
 ```
 
+기록 점검과 Godot 점검은 `gp.py`에만 있다.
+
+```bash
+python .game-planner/tools/gp.py check
+python .game-planner/tools/gp.py godot-check . --godot <Godot 실행 파일> --test res://tests/run.gd --export Web
+```
+
+`gp.py check`는 파일만 읽고 다음을 경고한다. 경고가 있어도 종료 코드는 0이고, `--strict`를 주면 1이다. `status`도 같은 경고를 앞에서 8개까지 보여 준다.
+
+- `state.current_stage`가 05 이하이거나 계약이 미승인인데 제품 Work Order가 있음
+- 검증기를 통과하지 못하는 Work Order(빈말로 채운 것 포함)
+- 중·고위험인데 영향 분석이 없거나, 검증 기록이 없는 Work Order. 기록은 경로나 본문 앞 1,000자에 `WO-YYYY-NNNN`이 있어야 찾는다
+- 제품 Work Order가 3건 이상인데 사람의 플레이 기록이 없음
+- `current-state.md`가 3,000자나 80줄을 넘음(`wiki-lint`도 알리지만 실패로 치지 않음)
+
+`gp.py godot-check`는 **프로젝트 코드를 실행한다**. 믿는 프로젝트에서만 쓴다. 가져오기, 모든 `.gd` 컴파일, 첫 장면 300프레임, `--test` 러너, `--export` 프리셋을 차례로 돌리고 첫 실패에서 멈춘다. 종료 코드가 0이어도 로그에 오류가 있거나 제한 시간(`--timeout`, 단계마다 기본 300초)을 넘기면 실패다. 새로 받은 사본은 첫 가져오기에서 일시적인 오류를 내므로, 오류가 나면 한 번 더 돌려 두 번째 결과로 판정한다. 가져오기는 프로젝트의 `.godot/`과 `.import`·`.uid` 파일을 만들 수 있고, 내보낸 결과는 임시 폴더에 만들었다가 지운다. 종료 코드는 통과 0, 실패 1, 실행 못 함 2다.
+
 `gp.py status`는 설치 기록(버전, 출처 커밋, 설치 시각, 기획서 해시)을 보여 주고, 기록과 해시가 다른 관리 파일(손으로 고친 파일)과 없어진 관리 파일을 가리킨다. 기록된 도구(`- Agents: codex, claude`)와 기록에 든 안내 블록마다 기록과 같은지(`- Guidance blocks: AGENTS.md matches the record; CLAUDE.md matches the record`)도 한 줄씩 보여 준다. `--root`를 주지 않으면 현재 폴더에서 위로 올라가며 `.game-planner/`가 있는 폴더를 찾는다. 설치 기록이 없으면 종료 코드 1과 함께 `--upgrade`를 안내한다. 기록의 경로가 프로젝트 밖을 가리키거나 링크를 지나거나 일반 파일이 아니면 읽지 않고 `Record entries not read` 아래에 이유와 함께 보인다.
 
 ## 줄바꿈

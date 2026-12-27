@@ -104,6 +104,8 @@ GamePlanner를 갱신한 뒤에는 `--upgrade`로 프로젝트 설치본을 올�
 python .game-planner/tools/gp.py status
 ```
 
+상태 화면은 적힌 단계와 실제 기록이 어긋나는지, 영향 분석·검증·사람 플레이 기록이 빠졌는지도 알려 줍니다. 전체 경고는 `gp.py check`로 봅니다. Godot 프로젝트는 `gp.py godot-check`로 가져오기부터 테스트·내보내기까지 확인할 수 있습니다.
+
 ## 외부 스킬 연동
 
 이 저장소는 아래 시스템을 **어댑터 방식**으로 연결합니다.
@@ -117,6 +119,7 @@ python .game-planner/tools/gp.py status
 - `bluehige/blender_exprorter_for_Engine`
 - `obra/superpowers`
 - `gamedev-skills/awesome-gamedev-agent-skills`
+- `Donchitos/Claude-Code-Game-Studios` (개념만 참고)
 - Andrej Karpathy의 `LLM Wiki` 아이디어 파일
 
 고정 버전과 라이선스는 [`external/UPSTREAMS.lock.json`](external/UPSTREAMS.lock.json), 포함 정책은 [`docs/04_EXTERNAL_SKILLS_POLICY.md`](docs/04_EXTERNAL_SKILLS_POLICY.md)에 기록합니다. 선택 설치 방법은 [`docs/06_EXTERNAL_INSTALLATION.md`](docs/06_EXTERNAL_INSTALLATION.md)를 참고합니다.

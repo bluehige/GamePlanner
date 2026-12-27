@@ -95,6 +95,8 @@ draft
 6. Git에는 무엇이 바뀌었는지, Wiki에는 왜 바뀌었고 무엇을 반복하면 안 되는지 기록한다.
 7. `index.md`는 현재 유효한 문서를, `log.md`는 시간순 중요 사건을 가리킨다.
 8. 세션 종료마다 `current-state.md`와 handoff를 갱신한다.
+   - `current-state.md`는 덧붙이지 않고 덮어쓴다. 지금 작업, 다음 행동, 막힌 것, 열린 질문만 남기고 80줄·3,000자를 넘기지 않는다.
+   - 지난 경과는 `handoffs/`의 날짜별 파일로 옮긴다. 옮긴 파일을 읽어 확인한 뒤에 원래 내용을 줄인다.
 9. Wiki lint를 실행한다. 게임 저장소에서는 `python .game-planner/tools/wiki_lint.py .game-wiki`, GamePlanner 저장소에서는 `python scripts/wiki_lint.py <wiki>`를 사용한다.
 10. 오래된 규칙은 증거와 현재 계약을 비교해 `superseded` 또는 `_archive`로 이동한다.
 
@@ -128,3 +130,4 @@ draft
 - 활성 규칙이 원인과 검증을 가진다.
 - 중복 ID와 필수 섹션 누락이 없다.
 - Wiki lint가 통과한다.
+- `current-state.md` 크기 경고가 없다.

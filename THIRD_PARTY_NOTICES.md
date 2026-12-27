@@ -13,6 +13,7 @@ GamePlanner는 외부 프로젝트의 원문이나 실행 코드를 번들하지
 | bluehige/blender_exprorter_for_Engine | GPL-3.0-or-later | 별도 설치형 3D 내보내기 도구 |
 | obra/superpowers | MIT | 구현·테스트·검증 워크플로 어댑터 |
 | gamedev-skills/awesome-gamedev-agent-skills | Apache-2.0 | 엔진·장르 지식 팩 어댑터 |
+| Donchitos/Claude-Code-Game-Studios | MIT | 개념만 참고, 원문 미포함 |
 | karpathy/llm-wiki Gist | 명시 없음 | 개념만 참고, 원문 미포함 |
 
 정확한 commit SHA와 URL은 `external/UPSTREAMS.lock.json`을 기준으로 합니다.
